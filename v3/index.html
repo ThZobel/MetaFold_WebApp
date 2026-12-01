@@ -1,0 +1,2646 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>MetaFold Mobile Terminal v3 (Whisper & n8n)</title>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+  <style type="text/tailwindcss">
+    .card{@apply bg-white p-4 rounded-2xl border border-slate-200 shadow-sm}
+    .big{@apply card w-full text-left p-5 flex items-center justify-between gap-3 active:scale-[0.98] transition select-none}
+    .inp{@apply w-full p-3 bg-slate-50 border border-slate-300 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500}
+    .btn{@apply block w-full py-3.5 rounded-xl font-semibold text-sm text-center active:scale-[0.98] transition cursor-pointer}
+  </style>
+  <style>
+    .no-callout {
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 antialiased">
+<div id="app" class="max-w-xl mx-auto min-h-screen">
+
+  <!-- Kopf: klein, mit Fortschritt -->
+  <header class="sticky top-0 z-20 bg-white border-b border-slate-200 px-4 pt-3 pb-2">
+    <div class="flex items-center justify-between">
+      <div class="flex items-center gap-2 min-w-0">
+        <h1 class="text-base font-bold text-slate-900 shrink-0">MetaFold</h1>
+        <!-- Benutzer-Badge / Login-Status -->
+        <button v-if="currentUser" @click="openUserMenu" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 active:scale-95 transition truncate" :title="tr('auth.switchUser')">
+          <span>👤</span>
+          <span class="truncate max-w-[130px]">{{ currentUser.name }}</span>
+          <span class="text-[10px] text-blue-500">▼</span>
+        </button>
+        <button v-else @click="openLogin" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 active:scale-95 transition animate-pulse">
+          <span>🔒</span>
+          <span>{{ tr('auth.loginBtn') }}</span>
+        </button>
+      </div>
+      <button @click="openSettings" type="button" :aria-label="tr('common.settings')" class="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 text-base shrink-0">⚙️</button>
+    </div>
+    <div class="flex gap-2 mt-2.5">
+      <button v-for="(s,i) in stepLabels" :key="s" type="button" @click="goStep(i+1)" :disabled="!canGo(i+1)" class="flex-1 text-left disabled:opacity-40">
+        <div :class="step>i+1 ? 'bg-blue-300' : step===i+1 ? 'bg-blue-600' : 'bg-slate-200'" class="h-1.5 rounded-full"></div>
+        <span :class="step===i+1 ? 'text-blue-700 font-bold' : 'text-slate-500'" class="text-[10px]">{{ i+1 }}. {{ tr(s) }}</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Hinweis-Toast -->
+  <div v-if="toast" :class="toastOk ? 'bg-emerald-600' : 'bg-rose-600'" class="fixed top-20 inset-x-4 max-w-xl mx-auto z-[100] text-white text-xs font-medium text-center p-3 rounded-xl shadow-lg">{{ toast }}</div>
+
+  <main class="p-4 pb-32 space-y-3">
+
+    <!-- Schritt 1: Kategorie -->
+    <section v-if="step===1" class="space-y-3">
+      <h2 class="text-lg font-bold">{{ tr('category.title') }}</h2>
+      <p class="text-sm text-slate-500 -mt-2">{{ tr('category.choose') }}</p>
+
+      <div v-if="!categories.length" class="card text-center space-y-3 p-5">
+        <p class="text-sm text-slate-600">{{ tr('category.noTemplates') }}</p>
+        <button @click="openSettings" type="button" class="btn bg-blue-600 text-white">📚 {{ tr('category.fromLibrary') }}</button>
+        <label class="btn bg-slate-100 text-slate-700 border border-slate-300">📂 {{ tr('category.loadFile') }}
+          <input type="file" accept=".json,application/json" multiple class="hidden" @change="onFiles">
+        </label>
+      </div>
+
+      <div v-for="c in categories" :key="c.name" 
+        @click="onCardClick(() => pickCategory(c.name))"
+        @touchstart="startLongPress(() => openRenameCategory(c.name), $event)"
+        @touchmove="cancelLongPress($event)"
+        @touchend="endLongPress()"
+        @touchcancel="cancelLongPress()"
+        @mousedown="startLongPress(() => openRenameCategory(c.name), $event)"
+        @mousemove="cancelLongPress($event)"
+        @mouseup="endLongPress()"
+        @mouseleave="cancelLongPress()"
+        @contextmenu.prevent="openRenameCategory(c.name)"
+        class="big cursor-pointer select-none no-callout group hover:border-blue-300 transition"
+        role="button" tabindex="0">
+        <div class="flex-1 min-w-0 pr-2">
+          <div class="text-base font-semibold flex items-center gap-1.5 truncate">
+            <span>🏷️</span>
+            <span class="truncate">{{ c.name }}</span>
+          </div>
+          <div class="text-xs text-slate-500 mt-0.5">{{ c.count }} {{ c.count===1 ? tr('common.template') : tr('common.templates') }}</div>
+        </div>
+        <span class="text-2xl text-slate-300 group-hover:text-blue-400 transition flex-shrink-0">›</span>
+      </div>
+      <p v-if="categories.length" class="text-[11px] text-center text-slate-400 pt-1">💡 {{ tr('category.longPressHint') }}</p>
+    </section>
+
+    <!-- Schritt 2: Vorlage -->
+    <section v-if="step===2" class="space-y-3">
+      <h2 class="text-lg font-bold">{{ selectedCategory }}</h2>
+      <p class="text-sm text-slate-500 -mt-2">{{ tr('template.choose') }}</p>
+      <div v-for="tpl in filteredTemplates" :key="tpl.id" 
+        @click="onCardClick(() => pickTemplate(tpl.id))"
+        @touchstart="startLongPress(() => openRenameTemplate(tpl), $event)"
+        @touchmove="cancelLongPress($event)"
+        @touchend="endLongPress()"
+        @touchcancel="cancelLongPress()"
+        @mousedown="startLongPress(() => openRenameTemplate(tpl), $event)"
+        @mousemove="cancelLongPress($event)"
+        @mouseup="endLongPress()"
+        @mouseleave="cancelLongPress()"
+        @contextmenu.prevent="openRenameTemplate(tpl)"
+        class="big cursor-pointer select-none no-callout group hover:border-blue-300 transition"
+        role="button" tabindex="0">
+        <div class="flex-1 min-w-0 pr-2">
+          <div class="text-base font-semibold truncate">{{ tpl.name }}</div>
+          <div v-if="tpl.description" class="text-xs text-slate-500 mt-0.5 line-clamp-2">{{ tpl.description }}</div>
+          <div class="text-[11px] text-slate-400 mt-1">{{ fieldTotal(tpl) }} {{ tr('common.fields') }}</div>
+        </div>
+        <span class="text-2xl text-slate-300 group-hover:text-blue-400 transition flex-shrink-0">›</span>
+      </div>
+      <p v-if="filteredTemplates.length" class="text-[11px] text-center text-slate-400 pt-1">💡 {{ tr('template.longPressHint') }}</p>
+    </section>
+
+    <!-- Schritt 3: Erfassen -->
+    <section v-if="step===3 && currentTemplate" class="space-y-3">
+      <div>
+        <h2 class="text-lg font-bold">{{ currentTemplate.name }}</h2>
+        <p class="text-xs text-slate-500">{{ selectedCategory }}</p>
+      </div>
+
+      <!-- Allgemeine Sprachnotiz mit Whisper & Browser-Umschalter -->
+      <div class="bg-blue-50 border border-blue-200 rounded-2xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-sm font-bold text-blue-900">🎙️ {{ tr('voice.title') }}</span>
+            <!-- Modus-Wahlschalter: Whisper vs Browser -->
+            <div class="inline-flex rounded-lg bg-blue-200/60 p-0.5 text-[11px] font-semibold">
+              <button type="button" @click="setSpeechMode('whisper')"
+                :class="speechMode==='whisper' ? 'bg-white text-blue-900 shadow-sm' : 'text-blue-700 hover:text-blue-900'"
+                class="px-2 py-0.5 rounded-md transition flex items-center gap-1">
+                <span>✨ Whisper</span>
+              </button>
+              <button type="button" @click="setSpeechMode('browser')"
+                :class="speechMode==='browser' ? 'bg-white text-blue-900 shadow-sm' : 'text-blue-700 hover:text-blue-900'"
+                class="px-2 py-0.5 rounded-md transition flex items-center gap-1">
+                <span>🌐 Browser</span>
+              </button>
+            </div>
+          </div>
+
+          <button @click="handleSpeechAction('__general')" type="button"
+            :disabled="isTranscribing && recordingTarget==='__general'"
+            :class="isRecordingNow('__general') ? 'bg-red-500 text-white animate-pulse' : isTranscribing && recordingTarget==='__general' ? 'bg-amber-500 text-white animate-pulse' : 'bg-blue-600 text-white'"
+            class="px-4 py-2.5 rounded-xl text-sm font-semibold active:scale-95 transition shrink-0 flex items-center gap-1.5 shadow-sm">
+            <template v-if="isTranscribing && recordingTarget==='__general'">
+              <span class="inline-block animate-spin">⏳</span> {{ tr('Transkribiere...') }}
+            </template>
+            <template v-else-if="isRecordingNow('__general')">
+              <span>■</span> {{ tr('voice.stop') }} ({{ formatTimer(recordingSeconds) }})
+            </template>
+            <template v-else>
+              <span>●</span> {{ tr('voice.record') }}
+            </template>
+          </button>
+        </div>
+
+        <textarea v-model="generalNote" rows="3" class="inp bg-white" :placeholder="speechMode==='whisper' ? tr('voice.placeholderWhisper') : tr('voice.placeholderBrowser')"></textarea>
+      </div>
+
+      <div class="card space-y-4">
+        <div v-for="field in currentTemplate.fields" :key="field.key" class="space-y-1.5">
+          <div v-if="field.type==='group'" class="pt-3 pb-1 border-b border-slate-200">
+            <h3 class="text-xs font-bold text-slate-700 uppercase tracking-wider">📁 {{ field.label }}</h3>
+          </div>
+          <template v-else>
+            <div class="flex justify-between items-center gap-2">
+              <label class="block text-xs font-medium text-slate-700">{{ field.label }} <span v-if="field.required" class="text-red-500 font-bold">*</span></label>
+              <div class="flex gap-1.5 shrink-0">
+                <button v-if="scanable(field)" @click="openScan(field.key)" type="button" class="text-[11px] px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-100 text-slate-600 font-medium active:scale-95 transition">📷 {{ tr('scanner.scan') }}</button>
+                <button v-if="field.type==='text' || field.type==='textarea'" @click="handleSpeechAction(field.key)" type="button"
+                :disabled="isTranscribing && recordingTarget===field.key"
+                :class="isRecordingNow(field.key) ? 'bg-red-500 text-white animate-pulse' : isTranscribing && recordingTarget===field.key ? 'bg-amber-500 text-white' : 'bg-slate-100 text-slate-600'"
+                class="text-[11px] px-2.5 py-1 rounded-lg border border-slate-200 font-medium active:scale-95 transition">
+                🎙️ {{ isTranscribing && recordingTarget===field.key ? tr('Transkribiere...') : isRecordingNow(field.key) ? tr('voice.stop') + ' (' + formatTimer(recordingSeconds) + ')' : tr('voice.dictate') }}
+              </button>
+              </div>
+            </div>
+            <select v-if="field.type==='select'" v-model="formData[field.key]" class="inp">
+              <option value="">{{ tr('common.selectPrompt') }}</option>
+              <option v-for="o in field.options" :key="o" :value="o">{{ o }}</option>
+            </select>
+            <textarea v-else-if="field.type==='textarea'" v-model="formData[field.key]" rows="3" class="inp"></textarea>
+            <label v-else-if="field.type==='checkbox'" class="flex items-center gap-3 p-3 bg-slate-50 border border-slate-300 rounded-xl text-sm">
+              <input type="checkbox" v-model="formData[field.key]" class="w-5 h-5"> {{ tr('common.yes') }}
+            </label>
+            <div v-else-if="field.type==='tags'" class="bg-slate-50 border border-slate-300 rounded-xl p-2 flex flex-wrap gap-1.5 focus-within:ring-2 focus-within:ring-blue-500">
+              <span v-for="(tg,i) in formData[field.key]" :key="tg+i" class="inline-flex items-center gap-1 bg-blue-100 text-blue-800 text-xs font-medium pl-3 pr-1.5 py-1.5 rounded-full">
+                {{ tg }}<button type="button" @click="removeTag(field.key,i)" class="w-5 h-5 rounded-full text-blue-700 leading-none active:bg-blue-200">✕</button>
+              </span>
+              <input type="text" enterkeyhint="done" :placeholder="tr('scanner.tagPrompt')" :value="tagDraft[field.key] || ''" @input="onTagInput(field.key,$event)" @keydown.enter.prevent="commitTag(field.key)" @blur="commitTag(field.key)" class="flex-1 min-w-[9rem] bg-transparent outline-none text-sm p-1.5">
+            </div>
+            <div v-else-if="field.type==='rating'" class="flex items-center gap-0.5">
+              <button v-for="n in 5" :key="n" type="button" @click="setRating(field.key,n)" :class="n <= (formData[field.key]||0) ? 'text-amber-400' : 'text-slate-300'" class="text-4xl leading-none p-1 active:scale-90 transition">★</button>
+              <span class="ml-2 text-xs text-slate-400">{{ formData[field.key] || 0 }} / 5</span>
+            </div>
+            <div v-else-if="field.type==='multicheckbox'" class="flex flex-wrap gap-2">
+              <button v-for="o in field.options" :key="o" type="button" @click="toggleMulti(field.key,o)" :aria-pressed="(formData[field.key]||[]).includes(o)" :class="(formData[field.key]||[]).includes(o) ? 'bg-blue-600 text-white border-blue-600' : 'bg-slate-50 text-slate-700 border-slate-300'" class="px-3.5 py-2 rounded-full border text-sm font-medium active:scale-95 transition">{{ (formData[field.key]||[]).includes(o) ? '✓ ' : '' }}{{ o }}</button>
+            </div>
+            <input v-else :type="field.type" v-model="formData[field.key]" class="inp">
+            <p v-if="field.description" class="text-[10px] text-slate-400">{{ field.description }}</p>
+          </template>
+        </div>
+      </div>
+    </section>
+
+    <!-- Schritt 4: Prüfen & Senden -->
+    <section v-if="step===4 && currentTemplate" class="space-y-3">
+      <div v-if="sent" class="card text-center space-y-4 p-6">
+        <div class="text-4xl">✅</div>
+        <div>
+          <p class="font-bold text-base text-slate-800">{{ tr('review.success') }}</p>
+          <p v-if="currentUser" class="text-xs text-blue-700 font-medium mt-0.5">👤 Erfasst für <b>{{ currentUser.name }}</b></p>
+          <p class="text-xs text-slate-500 mt-0.5">Webhook erfolgreich an n8n übermittelt</p>
+        </div>
+
+        <!-- n8n Server-Echo Anzeige -->
+        <div v-if="serverEchoData" class="text-left bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs space-y-2">
+          <div class="flex items-center justify-between pb-2 border-b border-slate-200">
+            <span class="font-bold text-slate-700 flex items-center gap-1.5">
+              <span>🤖</span> n8n Rückmeldung (Echo)
+            </span>
+            <span class="bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full text-[10px]">HTTP 200 OK</span>
+          </div>
+          <div class="font-medium text-slate-800 text-sm">
+            {{ serverEchoData.message || 'Daten erfolgreich empfangen!' }}
+          </div>
+          <div v-if="serverEchoData.server_time" class="text-[11px] text-slate-400">
+            Serverzeit: {{ new Date(serverEchoData.server_time).toLocaleTimeString() }}
+          </div>
+          <details v-if="serverEchoData.received_metadata" class="pt-1">
+            <summary class="cursor-pointer text-blue-600 font-medium hover:underline text-[11px]">Empfangene Metadaten anzeigen</summary>
+            <pre class="mt-2 p-2 bg-white rounded-lg border border-slate-200 text-[10px] text-slate-600 overflow-x-auto">{{ JSON.stringify(serverEchoData.received_metadata, null, 2) }}</pre>
+          </details>
+          <!-- Direkter Button zu eLabFTW -->
+          <div v-if="serverEchoData.elabftw_url || serverEchoData.url || serverEchoData.experiment_url" class="pt-2">
+            <a :href="serverEchoData.elabftw_url || serverEchoData.url || serverEchoData.experiment_url" target="_blank" rel="noopener" class="btn w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center justify-center gap-2 py-3.5 rounded-xl shadow-md text-sm active:scale-95 transition">
+              <span>🧪</span>
+              <span>In eLabFTW öffnen {{ (serverEchoData.elabftw_id || serverEchoData.id) ? '(Experiment #' + (serverEchoData.elabftw_id || serverEchoData.id) + ')' : '' }} ↗</span>
+            </a>
+          </div>
+        </div>
+
+        <div class="space-y-2 pt-1">
+          <button @click="resetWizard" type="button" class="btn bg-blue-600 text-white">
+            {{ tr('review.newEntry') }} {{ currentUser ? '(' + currentUser.name + ')' : '' }}
+          </button>
+          <button @click="switchUser" type="button" class="btn bg-slate-100 text-slate-700 hover:bg-slate-200">
+            🔄 {{ tr('auth.switchUser') }}
+          </button>
+        </div>
+      </div>
+      <!-- Schritt 4 - Zustand B: KI-Entwurf zur Freigabe (strukturiert & interaktiv) -->
+      <div v-else-if="aiDraft" class="card space-y-4 p-5 border-2 border-indigo-200 bg-indigo-50/20">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="text-xl">✨</span>
+            <h3 class="font-bold text-sm text-indigo-950">{{ tr('review.aiDraftTitle') }}</h3>
+          </div>
+          <span class="text-[10px] bg-indigo-100 text-indigo-800 font-bold px-2 py-0.5 rounded-full">Freigabe</span>
+        </div>
+
+        <p class="text-xs text-slate-600">{{ tr('review.aiDraftDesc') }}</p>
+
+        <!-- Editierbarer KI-Titel -->
+        <div class="space-y-1">
+          <label class="block text-[11px] font-semibold text-slate-700">Titel</label>
+          <input v-model="aiDraft.title" type="text" class="inp text-sm bg-white">
+        </div>
+
+        <!-- Strukturierte Metadaten mit interaktiver Klick-Korrektur (Dropdowns, Checkboxen etc.) -->
+        <div class="card divide-y divide-slate-100 bg-white">
+          <div v-for="r in aiDraftRows" :key="r.key" class="py-2.5 first:pt-0 last:pb-0">
+            <div class="flex justify-between items-center">
+              <span class="text-[11px] text-slate-400 font-medium">{{ r.label }}</span>
+              <button @click="editingAiField = editingAiField === r.key ? null : r.key" type="button" class="text-slate-400 hover:text-indigo-600 text-xs p-0.5 font-medium">
+                {{ editingAiField === r.key ? '✓ ' + tr('common.done') : '✏️' }}
+              </button>
+            </div>
+
+            <!-- Edit-Modus je nach Feldtyp -->
+            <div v-if="editingAiField === r.key" class="mt-1">
+              <!-- Dropdown / Select -->
+              <select v-if="r.field.type === 'select'" v-model="aiDraft.metadata[r.key]" class="inp text-sm py-2 px-2.5 bg-indigo-50/40 border-indigo-300">
+                <option value="">{{ tr('common.selectPrompt') }}</option>
+                <option v-for="o in r.field.options" :key="o" :value="o">{{ o }}</option>
+              </select>
+
+              <!-- Checkbox -->
+              <label v-else-if="r.field.type === 'checkbox'" class="flex items-center gap-2.5 p-2 bg-indigo-50/40 border border-indigo-300 rounded-xl text-sm cursor-pointer">
+                <input type="checkbox" v-model="aiDraft.metadata[r.key]" class="w-4 h-4">
+                <span>{{ tr('common.yes') }}</span>
+              </label>
+
+              <!-- Textarea -->
+              <textarea v-else-if="r.field.type === 'textarea'" v-model="aiDraft.metadata[r.key]" rows="2" class="inp text-sm py-1.5 px-2 bg-indigo-50/40 border-indigo-300"></textarea>
+
+              <!-- Rating -->
+              <div v-else-if="r.field.type === 'rating'" class="flex items-center gap-1 py-1">
+                <button v-for="n in 5" :key="n" type="button" @click="aiDraft.metadata[r.key] = n" :class="n <= (aiDraft.metadata[r.key]||0) ? 'text-amber-400' : 'text-slate-300'" class="text-3xl leading-none p-0.5 active:scale-90 transition">★</button>
+                <span class="ml-2 text-xs text-slate-500">{{ aiDraft.metadata[r.key] || 0 }} / 5</span>
+              </div>
+
+              <!-- Multi-Checkbox -->
+              <div v-else-if="r.field.type === 'multicheckbox'" class="flex flex-wrap gap-1.5 py-1">
+                <button v-for="o in r.field.options" :key="o" type="button" @click="toggleAiMulti(r.key, o)" :class="(aiDraft.metadata[r.key]||[]).includes(o) ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-300'" class="px-2.5 py-1 rounded-full border text-xs font-medium active:scale-95 transition">{{ (aiDraft.metadata[r.key]||[]).includes(o) ? '✓ ' : '' }}{{ o }}</button>
+              </div>
+
+              <!-- Number -->
+              <input v-else-if="r.field.type === 'number'" type="number" v-model.number="aiDraft.metadata[r.key]" class="inp text-sm py-1.5 px-2 bg-indigo-50/40 border-indigo-300">
+
+              <!-- Date -->
+              <input v-else-if="r.field.type === 'date'" type="date" v-model="aiDraft.metadata[r.key]" class="inp text-sm py-1.5 px-2 bg-indigo-50/40 border-indigo-300">
+
+              <!-- Standard Text -->
+              <input v-else type="text" v-model="aiDraft.metadata[r.key]" class="inp text-sm py-1.5 px-2 bg-indigo-50/40 border-indigo-300">
+            </div>
+
+            <!-- Anzeige-Modus: Antippbar zum Bearbeiten -->
+            <div v-else @click="editingAiField = r.key" class="text-sm font-medium text-slate-800 break-words cursor-pointer hover:text-indigo-600 transition" :title="tr('review.editPrompt')">
+              {{ r.value }}
+            </div>
+          </div>
+
+          <p v-if="!aiDraftRows.length" class="text-sm text-slate-400 py-1">{{ tr('review.noFieldsDetected') }}</p>
+        </div>
+
+        <!-- Zusätzliche Notizen aus der Sprachnotiz -->
+        <div class="space-y-1">
+          <label class="block text-[11px] font-semibold text-slate-700">📝 {{ tr('review.aiAdditionalNotes') }}</label>
+          <textarea v-model="aiDraft.additional_notes" rows="2" class="inp text-sm bg-white" :placeholder="tr('review.aiPlaceholderNotes')"></textarea>
+        </div>
+
+        <!-- Aktionen: Freigeben & Speichern oder Verwerfen -->
+        <div class="flex gap-2 pt-1">
+          <button @click="approveAiDraft" :disabled="isSubmitting" type="button" class="btn flex-[2] bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-sm flex items-center justify-center gap-1.5">
+            <span v-if="isSubmitting" class="inline-block animate-spin">⏳</span>
+            <span v-else>✅</span>
+            <span>{{ isSubmitting ? tr('common.sending') : tr('review.aiApprove') }}</span>
+          </button>
+          <button @click="discardAiDraft" :disabled="isSubmitting" type="button" class="btn flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700">
+            {{ tr('review.aiDiscard') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Schritt 4 - Zustand C: Zusammenfassung vor dem Senden -->
+      <template v-else>
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-lg font-bold">{{ tr('review.title') }}</h2>
+            <p class="text-xs text-slate-500">{{ selectedCategory }} · {{ currentTemplate.name }} · {{ summaryRows.length }} {{ tr('common.of') }} {{ fieldTotal(currentTemplate) }} {{ tr('common.fieldsFilled') }}</p>
+          </div>
+          <!-- Erfasser Badge -->
+          <div v-if="currentUser" @click="openLogin" class="text-right cursor-pointer group" :title="tr('auth.switchUser')">
+            <span class="text-[10px] text-slate-400 block font-medium">{{ tr('auth.recordedBy') }}</span>
+            <span class="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-full inline-flex items-center gap-1 group-hover:bg-blue-100 transition">
+              <span>👤</span> {{ currentUser.name }}
+            </span>
+          </div>
+        </div>
+
+        <!-- Interaktive Zusammenfassung mit Klick-Korrektur (Typ-spezifisch) -->
+        <div class="card divide-y divide-slate-100">
+          <div v-for="r in summaryRows" :key="r.key" class="py-2.5 first:pt-0 last:pb-0">
+            <div class="flex justify-between items-center">
+              <span class="text-[11px] text-slate-400 font-medium">{{ r.label }}</span>
+              <button @click="editingField = editingField === r.key ? null : r.key" type="button" class="text-slate-400 hover:text-blue-600 text-xs p-0.5 font-medium">
+                {{ editingField === r.key ? '✓ ' + tr('common.done') : '✏️' }}
+              </button>
+            </div>
+
+            <!-- Edit-Modus je nach Feldtyp -->
+            <div v-if="editingField === r.key" class="mt-1">
+              <!-- Dropdown / Select -->
+              <select v-if="r.field.type === 'select'" v-model="formData[r.key]" class="inp text-sm py-2 px-2.5 bg-blue-50/40 border-blue-300">
+                <option value="">{{ tr('common.selectPrompt') }}</option>
+                <option v-for="o in r.field.options" :key="o" :value="o">{{ o }}</option>
+              </select>
+
+              <!-- Checkbox -->
+              <label v-else-if="r.field.type === 'checkbox'" class="flex items-center gap-2.5 p-2 bg-blue-50/40 border border-blue-300 rounded-xl text-sm cursor-pointer">
+                <input type="checkbox" v-model="formData[r.key]" class="w-4 h-4">
+                <span>{{ tr('common.yes') }}</span>
+              </label>
+
+              <!-- Textarea -->
+              <textarea v-else-if="r.field.type === 'textarea'" v-model="formData[r.key]" rows="2" class="inp text-sm py-1.5 px-2 bg-blue-50/40 border-blue-300"></textarea>
+
+              <!-- Rating -->
+              <div v-else-if="r.field.type === 'rating'" class="flex items-center gap-1 py-1">
+                <button v-for="n in 5" :key="n" type="button" @click="formData[r.key] = n" :class="n <= (formData[r.key]||0) ? 'text-amber-400' : 'text-slate-300'" class="text-3xl leading-none p-0.5 active:scale-90 transition">★</button>
+                <span class="ml-2 text-xs text-slate-500">{{ formData[r.key] || 0 }} / 5</span>
+              </div>
+
+              <!-- Multi-Checkbox -->
+              <div v-else-if="r.field.type === 'multicheckbox'" class="flex flex-wrap gap-1.5 py-1">
+                <button v-for="o in r.field.options" :key="o" type="button" @click="toggleMulti(r.key, o)" :class="(formData[r.key]||[]).includes(o) ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-700 border-slate-300'" class="px-2.5 py-1 rounded-full border text-xs font-medium active:scale-95 transition">{{ (formData[r.key]||[]).includes(o) ? '✓ ' : '' }}{{ o }}</button>
+              </div>
+
+              <!-- Number -->
+              <input v-else-if="r.field.type === 'number'" type="number" v-model.number="formData[r.key]" class="inp text-sm py-1.5 px-2 bg-blue-50/40 border-blue-300">
+
+              <!-- Date -->
+              <input v-else-if="r.field.type === 'date'" type="date" v-model="formData[r.key]" class="inp text-sm py-1.5 px-2 bg-blue-50/40 border-blue-300">
+
+              <!-- Standard Text -->
+              <input v-else type="text" v-model="formData[r.key]" class="inp text-sm py-1.5 px-2 bg-blue-50/40 border-blue-300">
+            </div>
+
+            <!-- Anzeige-Modus: Antippbar zum Bearbeiten -->
+            <div v-else @click="editingField = r.key" class="text-sm font-medium text-slate-800 break-words cursor-pointer hover:text-blue-600 transition" :title="tr('review.editPrompt')">
+              {{ r.value }}
+            </div>
+          </div>
+
+          <!-- Direkt editierbare Sprachnotiz -->
+          <div v-if="generalNote !== undefined" class="py-2.5 space-y-1">
+            <div class="flex justify-between items-center">
+              <span class="text-[11px] text-slate-400 font-medium">🎙️ {{ tr('voice.note') }}</span>
+              <span class="text-[10px] text-slate-400">Tippen zum Bearbeiten</span>
+            </div>
+            <textarea v-model="generalNote" rows="2" class="inp text-sm bg-slate-50 border-slate-200" placeholder="Optionale Notiz..."></textarea>
+          </div>
+
+          <p v-if="!summaryRows.length && !generalNote" class="text-sm text-slate-400">{{ tr('review.nothingRecorded') }}</p>
+        </div>
+
+        <div v-if="activeIntegrations.length" class="card space-y-2">
+          <h3 class="text-sm font-bold">🔌 {{ tr('settings.integrations') }}</h3>
+          <label v-for="ig in activeIntegrations" :key="ig.id" class="flex items-center gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl">
+            <span class="text-xl">{{ ig.icon }}</span>
+            <span class="flex-1 text-sm font-semibold">{{ ig.name }}</span>
+            <input type="checkbox" :checked="integrationOn(ig.id)" @change="integrationChoice[ig.id] = $event.target.checked" class="w-6 h-6">
+          </label>
+        </div>
+
+        <div v-if="missingRequired.length" class="bg-amber-50 border border-amber-200 text-amber-900 text-xs rounded-xl p-3 space-y-2">
+          <div>{{ tr('review.missingRequired') }} <b>{{ missingRequired.map(f => f.label).join(', ') }}</b></div>
+          <button @click="step=3" type="button" class="font-semibold underline">{{ tr('review.backToForm') }}</button>
+        </div>
+
+        <!-- Die beiden Sende-Buttons -->
+        <div class="space-y-2.5 pt-1">
+          <!-- Button 1: Send to AI Assistant -->
+          <button @click="sendPayload('ai_assistant')" :disabled="isSubmitting || missingRequired.length>0" type="button" class="btn w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white py-3.5 text-sm font-semibold shadow-sm flex items-center justify-center gap-2 active:scale-[0.99] transition">
+            <span v-if="isSubmitting && submitMode==='ai_assistant'" class="inline-block animate-spin">⏳</span>
+            <span v-else>✨</span>
+            <span>{{ isSubmitting && submitMode==='ai_assistant' ? tr('common.sending') : tr('review.sendAi') }}</span>
+          </button>
+
+          <!-- Button 2: Send direct -->
+          <button @click="sendPayload('direct')" :disabled="isSubmitting || missingRequired.length>0" type="button" class="btn w-full bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white py-3 text-sm font-medium shadow-sm flex items-center justify-center gap-2 active:scale-[0.99] transition">
+            <span v-if="isSubmitting && submitMode==='direct'" class="inline-block animate-spin">⏳</span>
+            <span v-else>🚀</span>
+            <span>{{ isSubmitting && submitMode==='direct' ? tr('common.sending') : tr('review.sendDirect') }}</span>
+          </button>
+        </div>
+
+        <div v-if="sendError" class="bg-rose-50 text-rose-800 border border-rose-200 p-3 rounded-xl text-xs font-medium text-center">{{ sendError }}</div>
+      </template>
+    </section>
+  </main>
+
+  <!-- Navigation unten -->
+  <nav v-if="step>1 && !sent" class="fixed bottom-0 inset-x-0 z-20 bg-white/95 backdrop-blur border-t border-slate-200 p-3" style="padding-bottom:max(0.75rem, env(safe-area-inset-bottom))">
+    <div class="max-w-xl mx-auto flex gap-3">
+      <button @click="step--" type="button" class="btn flex-1 bg-slate-100 text-slate-700">‹ {{ tr('common.back') }}</button>
+      <button v-if="step===3" @click="step=4" type="button" class="btn flex-[2] bg-blue-600 text-white">{{ tr('common.next') }} ›</button>
+    </div>
+  </nav>
+
+  <!-- Scanner -->
+  <div v-if="scanning" class="fixed inset-0 z-[90] bg-black flex flex-col">
+    <div class="absolute top-4 right-4 z-10">
+      <button @click="stopScan" type="button" class="w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center font-bold text-lg border border-white/20 transition" :aria-label="tr('common.close')">✕</button>
+    </div>
+    <video ref="scanVideo" playsinline muted class="flex-1 min-h-0 w-full object-cover"></video>
+    <div class="absolute inset-0 pointer-events-none flex items-center justify-center pb-24"><div class="w-64 h-64 border-4 border-white/80 rounded-3xl"></div></div>
+    <div class="p-4 text-center space-y-3" style="padding-bottom:max(1rem, env(safe-area-inset-bottom))">
+      <p class="text-white text-sm">{{ tr('scanner.prompt') }}</p>
+      <button @click="stopScan" type="button" class="btn bg-white text-slate-900">{{ tr('common.cancel') }}</button>
+    </div>
+  </div>
+
+  <!-- Einstellungen -->
+  <div v-if="showSettings" class="fixed inset-0 z-40 bg-slate-100 overflow-y-auto">
+    <div class="max-w-xl mx-auto p-4 space-y-4 pb-12">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-bold">{{ tr('settings.title') }}</h2>
+        <button @click="closeSettings" type="button" class="px-4 py-2 bg-slate-900 text-white rounded-xl text-sm font-semibold hover:bg-slate-800 transition">{{ tr('common.done') }}</button>
+      </div>
+
+      <!-- Benutzerverwaltung & Terminal-Station -->
+      <section class="card space-y-3 bg-gradient-to-br from-white to-blue-50/30">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-sm">👤 {{ tr('auth.userManagement') }}</h3>
+          <span v-if="currentUser" class="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full">Angemeldet</span>
+          <span v-else class="text-[10px] bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full">Nicht angemeldet</span>
+        </div>
+        
+        <div v-if="currentUser" class="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2">
+          <div class="min-w-0 pr-2">
+            <div class="text-sm font-bold text-slate-800 truncate">{{ currentUser.name }}</div>
+            <div class="text-[11px] text-slate-500">ID: <code>{{ currentUser.id }}</code> {{ currentUser.badge_id ? '· Badge: ' + currentUser.badge_id : '' }}</div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button @click="switchUser" type="button" class="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-semibold active:scale-95 transition" title="Nutzer wechseln">
+              🔄 {{ tr('auth.switchUser') }}
+            </button>
+            <button @click="logout" type="button" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold active:scale-95 transition" title="Abmelden">
+              {{ tr('auth.logout') }}
+            </button>
+          </div>
+        </div>
+        <div v-else>
+          <button @click="openLogin" type="button" class="btn bg-blue-600 hover:bg-blue-700 text-white text-xs py-2.5 font-semibold shadow-sm">
+            🔒 {{ tr('auth.loginBtn') }}
+          </button>
+        </div>
+
+        <label class="flex items-start gap-3 p-2 text-xs text-slate-600 cursor-pointer">
+          <input type="checkbox" v-model="autoLogoutAfterSend" class="w-4 h-4 mt-0.5 rounded text-blue-600">
+          <span>{{ tr('auth.kioskMode') }}</span>
+        </label>
+      </section>
+
+      <section class="card space-y-2">
+        <h3 class="font-bold text-sm">🌐 {{ tr('settings.language') }}</h3>
+        <div class="flex gap-2">
+          <button v-for="l in ['de','en']" :key="l" @click="lang=l" type="button" :class="lang===l ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'" class="btn flex-1">{{ l==='de' ? 'Deutsch' : 'English' }}</button>
+        </div>
+      </section>
+
+      <section class="card space-y-2">
+        <h3 class="font-bold text-sm">🔌 {{ tr('settings.integrations') }}</h3>
+        <p class="text-xs text-slate-500">{{ tr('settings.integrationsDesc') }}</p>
+        <label v-for="i in INTEGRATIONS" :key="i.id" class="flex items-center gap-3 p-3 border border-slate-200 rounded-xl">
+          <span class="text-xl">{{ i.icon }}</span>
+          <div class="flex-1"><div class="text-sm font-semibold">{{ i.name }}</div><div class="text-[11px] text-slate-500">{{ tr(i.descKey || i.desc || '') }}</div></div>
+          <input type="checkbox" :value="i.id" v-model="enabledIntegrations" class="w-5 h-5">
+        </label>
+      </section>
+
+      <!-- GitHub Template-Bibliothek -->
+      <section class="card space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-sm">📚 {{ tr('settings.library') }}</h3>
+          <span v-if="library.length" class="text-[10px] bg-slate-100 text-slate-600 font-semibold px-2 py-0.5 rounded-full">{{ library.length }} {{ tr('common.templates') }}</span>
+        </div>
+        <p class="text-xs text-slate-500">
+          Vorlagen aus dem zentralen GitHub-Repository durchsuchen und auf diesem Gerät speichern.
+        </p>
+
+        <button @click="openLibraryModal" type="button" class="btn w-full bg-slate-900 hover:bg-slate-800 text-white font-medium flex items-center justify-center gap-2 py-2.5 shadow-sm active:scale-[0.99] transition">
+          <span v-if="libLoading" class="inline-block animate-spin">⏳</span>
+          <span v-else>🔍</span>
+          <span>{{ libLoading ? tr('common.loading') : (library.length ? tr('settings.browseLibraryCount', { count: library.length }) : tr('settings.browseLibrary')) }}</span>
+        </button>
+        <p v-if="libError" class="text-xs text-rose-600">{{ libError }}</p>
+
+        <details class="text-[11px] text-slate-500 pt-1">
+          <summary class="cursor-pointer text-slate-400 hover:text-blue-600 hover:underline">{{ tr('settings.repoSettings') }}</summary>
+          <div class="pt-2">
+            <label class="block text-[11px] font-semibold text-slate-600 mb-1">{{ tr('settings.repoLabel') }} <code>templates-index.json</code></label>
+            <input v-model="config.libraryUrl" type="url" class="inp text-xs py-1.5" placeholder="https://github.com/ThZobel/MetaFold-Templates">
+          </div>
+        </details>
+      </section>
+
+      <section class="card space-y-2">
+        <h3 class="font-bold text-sm">📂 {{ tr('category.loadFile') }}</h3>
+        <p class="text-xs text-slate-500">{{ tr('settings.loadJsonDesc') }}</p>
+        <label class="btn bg-slate-100 text-slate-700 border border-slate-300">{{ tr('settings.chooseJson') }}
+          <input type="file" accept=".json,application/json" multiple class="hidden" @change="onFiles">
+        </label>
+      </section>
+
+      <section class="card">
+        <h3 class="font-bold text-sm mb-2">{{ tr('settings.myTemplates') }} ({{ templates.length }})</h3>
+        <p v-if="!templates.length" class="text-xs text-slate-400">{{ tr('settings.noneSaved') }}</p>
+        <div v-for="tpl in templates" :key="tpl.id" class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-0">
+          <div class="min-w-0">
+            <div class="text-sm truncate">{{ tpl.name }}</div>
+            <div class="text-[11px] text-slate-400">{{ tpl.category }}</div>
+          </div>
+          <div class="flex items-center gap-1">
+            <button @click="openRenameTemplate(tpl)" type="button" class="text-slate-400 hover:text-blue-600 px-2 py-1 text-xs" :title="tr('common.rename')">✏️</button>
+            <button @click="removeTemplate(tpl.id)" type="button" class="text-rose-600 hover:text-rose-700 px-2 py-1 text-sm font-bold" :aria-label="tr('common.remove')">✕</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Standard-Kategorien (Desktop Mapping) -->
+      <section class="card space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-sm">🏷️ {{ tr('settings.categoriesTitle') }}</h3>
+          <span class="text-[10px] bg-slate-100 text-slate-600 font-bold px-2 py-0.5 rounded-full">Lokal</span>
+        </div>
+        <p class="text-xs text-slate-500">
+          {{ tr('settings.categoriesDesc') }}
+        </p>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <label class="block text-[11px] text-slate-500 mb-1">Kategorie 1</label>
+            <input v-model="categoryNames.category1" type="text" class="inp py-1.5 text-xs" @change="onCategorySettingChange('category1')">
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-500 mb-1">Kategorie 2</label>
+            <input v-model="categoryNames.category2" type="text" class="inp py-1.5 text-xs" @change="onCategorySettingChange('category2')">
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-500 mb-1 font-semibold text-blue-700">Kategorie 3 (Microscopy)</label>
+            <input v-model="categoryNames.category3" type="text" class="inp py-1.5 text-xs border-blue-300 focus:ring-blue-500" @change="onCategorySettingChange('category3')">
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-500 mb-1">Kategorie 4</label>
+            <input v-model="categoryNames.category4" type="text" class="inp py-1.5 text-xs" @change="onCategorySettingChange('category4')">
+          </div>
+        </div>
+      </section>
+
+      <section class="card space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-sm">🔗 n8n Webhook (Metadaten-Übertragung)</h3>
+          <span v-if="config.n8nWebhookUrl" class="text-[10px] bg-blue-100 text-blue-800 font-bold px-2 py-0.5 rounded-full">Konfiguriert</span>
+          <span v-else class="text-[10px] bg-rose-100 text-rose-800 font-bold px-2 py-0.5 rounded-full">Erforderlich</span>
+        </div>
+        <p class="text-xs text-slate-500">
+          Zentraler Webhook-Endpunkt für Benutzer-Authentifizierung (NFC/PIN) und eLabFTW-Übertragung.
+        </p>
+        <input v-model="config.n8nWebhookUrl" type="url" class="inp text-xs font-mono" placeholder="https://n8n.your-lab.de/webhook/metafold-test">
+
+        <div class="flex items-center gap-2 pt-1">
+          <button type="button" @click="testN8nConnection" :disabled="isTestingN8n || !config.n8nWebhookUrl" class="btn flex-1 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs py-2.5 font-semibold flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition">
+            <span v-if="isTestingN8n" class="inline-block animate-spin">⏳</span>
+            <span v-else>🔌</span>
+            <span>{{ isTestingN8n ? 'Prüfe Verbindung...' : 'Verbindung testen' }}</span>
+          </button>
+        </div>
+
+        <!-- Feedback Verbindungstest -->
+        <div v-if="n8nTestStatus" :class="n8nTestStatus.ok ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-rose-50 border-rose-300 text-rose-900'" class="p-3 border rounded-xl text-xs space-y-1 animate-in fade-in">
+          <div class="font-bold flex items-center gap-1.5">
+            <span>{{ n8nTestStatus.ok ? '✅' : '❌' }}</span>
+            <span>{{ n8nTestStatus.message }}</span>
+          </div>
+          <p v-if="n8nTestStatus.details" class="text-[11px] whitespace-pre-line leading-relaxed opacity-90">
+            {{ n8nTestStatus.details }}
+          </p>
+        </div>
+
+        <!-- Hinweis: Test- vs. Production-URL -->
+        <details class="text-[11px] text-slate-500 pt-1">
+          <summary class="cursor-pointer text-slate-400 hover:text-blue-600 hover:underline">💡 Wichtig: Test- vs. Produktiv-URL in n8n</summary>
+          <div class="mt-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-[11px] text-slate-600">
+            <p><b>1. Test-URL</b> (<code>.../webhook-test/metafold-test</code>):</p>
+            <p class="text-slate-500 pl-2">Funktioniert nur, wenn in n8n gerade auf <i>"Test step"</i> oder <i>"Execute workflow"</i> geklickt wurde.</p>
+            <p><b>2. Produktions-URL</b> (<code>.../webhook/metafold-test</code>):</p>
+            <p class="text-slate-500 pl-2">Funktioniert dauerhaft im Hintergrund. <b>Wichtig:</b> Der Workflow in n8n muss oben rechts auf <b>"Active"</b> geschaltet sein!</p>
+          </div>
+        </details>
+      </section>
+
+      <section class="card space-y-2 bg-gradient-to-br from-white to-blue-50/50">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-sm text-blue-900">✨ n8n Whisper Webhook (Audio-Transkription)</h3>
+          <span class="text-[10px] bg-blue-100 text-blue-800 font-bold px-2 py-0.5 rounded-full">Bilingual</span>
+        </div>
+        <p class="text-xs text-slate-500">
+          {{ tr('Empfängt Audio als multipart/form-data (file) und antwortet mit { text: "..." } für zweisprachige Fachbegriffe.') }}
+        </p>
+        <input v-model="config.whisperWebhookUrl" type="url" class="inp" placeholder="https://n8n.your-lab.de/webhook/whisper">
+        <p class="text-[11px] text-slate-400">
+          Wird kein separater Whisper-Endpunkt eingetragen, kann auch der Haupt-Webhook genutzt werden.
+        </p>
+      </section>
+
+      <!-- Fertig-Button unten für Vollbild-Fenster -->
+      <div class="pt-2 pb-6">
+        <button @click="closeSettings" type="button" class="btn w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold py-3.5 shadow-md flex items-center justify-center gap-2 text-sm active:scale-[0.99] transition">
+          <span>✓</span>
+          <span>{{ tr('common.done') }}</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Umbenennen (Kategorien & Templates) -->
+  <div v-if="renameModal.show" class="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm" @click.self="closeRename">
+    <div class="bg-white rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4 border border-slate-200 relative">
+      <button type="button" @click="closeRename" class="absolute top-4 right-4 w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center text-xs font-bold transition" :aria-label="tr('common.close')">✕</button>
+      <div>
+        <div class="flex items-center gap-2 text-blue-600 font-bold text-sm mb-1 pr-6">
+          <span>✏️</span>
+          <span>{{ renameModal.type === 'category' ? tr('rename.categoryTitle') : tr('rename.templateTitle') }}</span>
+        </div>
+        <p class="text-xs text-slate-500">
+          {{ tr('rename.hint') }}
+        </p>
+      </div>
+
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">
+          {{ renameModal.type === 'category' ? tr('rename.categoryLabel') : tr('rename.templateLabel') }}
+        </label>
+        <input ref="renameInputRef" v-model="renameModal.name" type="text" class="inp" @keydown.enter.prevent="saveRename" autofocus>
+      </div>
+
+      <!-- Falls Template: Option zum Ändern der Kategorie -->
+      <div v-if="renameModal.type === 'template'">
+        <label class="block text-xs font-semibold text-slate-700 mb-1">{{ tr('rename.categorySelect') }}</label>
+        <select v-model="renameModal.category" class="inp">
+          <option v-for="cat in availableCategories" :key="cat" :value="cat">{{ cat }}</option>
+        </select>
+      </div>
+
+      <div class="flex gap-2 pt-1">
+        <button type="button" @click="closeRename" class="btn flex-1 bg-slate-100 text-slate-700">
+          {{ tr('common.cancel') }}
+        </button>
+        <button type="button" @click="saveRename" :disabled="!renameModal.name.trim()" class="btn flex-1 bg-blue-600 text-white disabled:opacity-40">
+          {{ tr('common.save') }}
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Login / Terminal Authentifizierung (NFC / QR / PIN) -->
+  <div v-if="showLoginModal" class="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto" @click.self="closeLogin">
+    <div class="bg-white rounded-3xl max-w-sm w-full p-5 sm:p-6 shadow-2xl border border-slate-200 text-center space-y-4 my-auto animate-in fade-in zoom-in-95 duration-150 relative">
+      
+      <!-- Obere Leiste: Schnelleinstieg in Einstellungen & Schließen-Button -->
+      <div class="flex items-center justify-between pb-2 border-b border-slate-100">
+        <span class="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+          <span>🏢</span> MetaFold Terminal
+        </span>
+        <div class="flex items-center gap-1.5">
+          <button type="button" @click="openSettings(); showLoginModal = false;" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1 active:scale-95 transition" title="Einstellungen öffnen">
+            <span>⚙️</span>
+            <span>{{ tr('common.settings') }}</span>
+          </button>
+          <button type="button" @click="closeLogin" class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center text-xs font-bold active:scale-95 transition" title="Schließen" :aria-label="tr('common.close')">
+            ✕
+          </button>
+        </div>
+      </div>
+
+      <!-- Warnung & Einrichtungs-Hinweis, falls n8n Webhook noch nicht konfiguriert ist -->
+      <div v-if="!config.n8nWebhookUrl" class="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl text-left space-y-2">
+        <div class="flex items-center gap-2 text-amber-900 font-bold text-xs">
+          <span>⚠️</span>
+          <span>n8n Webhook noch nicht eingerichtet</span>
+        </div>
+        <p class="text-[11px] text-amber-800 leading-relaxed">
+          Vor der ersten Anmeldung muss die n8n Webhook-URL hinterlegt werden, um Ausweise und PINs online zu prüfen.
+        </p>
+        <button type="button" @click="openSettings(); showLoginModal = false;" class="btn w-full bg-amber-600 hover:bg-amber-700 text-white text-xs py-2 font-semibold shadow-sm">
+          ⚙️ Jetzt in Einstellungen eintragen
+        </button>
+      </div>
+
+      <div>
+        <div class="w-14 h-14 mx-auto rounded-2xl bg-blue-100 border border-blue-200 flex items-center justify-center text-3xl mb-2 shadow-sm">
+          {{ loginStep === 1 ? '🪪' : '🔐' }}
+        </div>
+        <h2 class="text-lg font-bold text-slate-900">{{ loginStep === 1 ? 'Ausweis / Token scannen' : tr('auth.title') }}</h2>
+        <p class="text-xs text-slate-500 mt-0.5">
+          {{ loginStep === 1 ? 'NFC-Chip anhalten oder QR-Code scannen (Zebra-Scanner unterstützt)' : tr('auth.pinPrompt') }}
+        </p>
+      </div>
+
+      <!-- Schritt 1: NFC oder QR-Code Scan -->
+      <div v-if="loginStep === 1" class="space-y-3 text-left">
+        <!-- Scan-Buttons: QR und Web NFC -->
+        <div class="grid grid-cols-2 gap-2 pt-1">
+          <button type="button" @click="startLoginQrScan" class="btn py-3 px-3 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 text-xs font-bold flex flex-col items-center justify-center gap-1 shadow-sm active:scale-95 transition">
+            <span class="text-xl">📷</span>
+            <span>QR scannen</span>
+          </button>
+          <button type="button" @click="startWebNfcScan" :class="isNfcListening ? 'bg-emerald-100 text-emerald-900 border-emerald-400 animate-pulse' : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'" class="btn py-3 px-3 text-xs font-bold border flex flex-col items-center justify-center gap-1 shadow-sm active:scale-95 transition">
+            <span class="text-xl">📶</span>
+            <span>{{ isNfcListening ? 'NFC aktiv (anhalten)...' : 'NFC scannen' }}</span>
+          </button>
+        </div>
+
+        <!-- Zebra Hardware-Scanner / Barcode / NFC Eingang -->
+        <div class="pt-2 border-t border-slate-100 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <label class="block text-xs font-semibold text-slate-700">Hardware-Scanner (Zebra / Barcode / NFC)</label>
+            <span class="text-[10px] text-blue-600 font-medium">Auto-Fokus</span>
+          </div>
+          <div class="relative">
+            <input ref="loginInputRef" v-model="loginIdentifier" type="text"
+              enterkeyhint="done"
+              @keydown.enter.prevent="proceedToPin"
+              placeholder="Barcode / NFC Token scannen..."
+              class="inp pr-10 text-xs font-mono tracking-wider bg-slate-50 border-slate-300 focus:border-blue-500">
+            <button v-if="loginIdentifier" @click="loginIdentifier = ''" type="button" class="absolute right-2.5 top-2.5 w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600">✕</button>
+          </div>
+          <p class="text-[11px] text-slate-400">
+            💡 Der integrierte Zebra DataWedge Scanner tippt den Chip-Code automatisch ein und springt direkt zur PIN.
+          </p>
+        </div>
+
+        <!-- Buttons: Abbrechen & Weiter (PIN) -->
+        <div class="flex gap-2 pt-1 mt-2">
+          <button type="button" @click="closeLogin" class="btn flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-3 text-xs">
+            {{ tr('common.cancel') }}
+          </button>
+          <button type="button" @click="proceedToPin" :disabled="!loginIdentifier.trim()" class="btn flex-[2] bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-semibold shadow-sm py-3 text-xs">
+            {{ tr('common.next') }} (PIN) ›
+          </button>
+        </div>
+      </div>
+
+      <!-- Schritt 2: PIN-Eingabe Pad -->
+      <div v-else class="space-y-3">
+        <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-left">
+          <div class="min-w-0 pr-2">
+            <p class="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">Ausweis erfasst</p>
+            <p class="text-xs font-mono font-bold text-slate-800 truncate">Token: {{ loginIdentifier }}</p>
+          </div>
+          <button type="button" @click="loginStep = 1; loginPin = ''; loginError = '';" class="text-xs text-blue-600 font-semibold hover:underline">
+            Anderer Ausweis
+          </button>
+        </div>
+
+        <!-- PIN Dots Indicator -->
+        <div class="flex justify-center items-center gap-3 py-2">
+          <div v-for="i in 4" :key="i" :class="loginPin.length >= i ? 'bg-blue-600 scale-110 shadow-sm' : 'bg-slate-200'" class="w-4 h-4 rounded-full transition-all duration-150"></div>
+        </div>
+
+        <div v-if="loginError" class="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium text-left">
+          ⚠️ {{ loginError }}
+        </div>
+
+        <!-- On-Screen Numeric Keypad -->
+        <div class="grid grid-cols-3 gap-2 pt-1 max-w-[240px] mx-auto select-none">
+          <button v-for="d in [1,2,3,4,5,6,7,8,9]" :key="d" type="button" @click="pressPinDigit(d)" class="h-12 rounded-xl bg-slate-100 hover:bg-slate-200 text-lg font-bold text-slate-800 active:scale-90 transition">
+            {{ d }}
+          </button>
+          <button type="button" @click="loginPin = ''; loginError = '';" class="h-12 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-500 active:scale-90 transition">
+            C
+          </button>
+          <button type="button" @click="pressPinDigit(0)" class="h-12 rounded-xl bg-slate-100 hover:bg-slate-200 text-lg font-bold text-slate-800 active:scale-90 transition">
+            0
+          </button>
+          <button type="button" @click="loginPin = loginPin.slice(0, -1)" class="h-12 rounded-xl bg-slate-100 hover:bg-slate-200 text-base font-semibold text-slate-600 active:scale-90 transition">
+            ⌫
+          </button>
+        </div>
+
+        <!-- Buttons: Abbrechen & Anmelden -->
+        <div class="flex gap-2 pt-1 mt-2">
+          <button type="button" @click="closeLogin" class="btn flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-3 text-xs">
+            {{ tr('common.cancel') }}
+          </button>
+          <button type="button" @click="submitLogin" :disabled="loginPin.length < 4 || isLoggingIn" class="btn flex-[2] bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-semibold shadow-sm flex items-center justify-center gap-1.5 py-3 text-xs">
+            <span v-if="isLoggingIn" class="inline-block animate-spin">⏳</span>
+            <span>{{ isLoggingIn ? tr('common.sending') : tr('auth.loginBtn') }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-400">
+        <button type="button" @click="closeLogin" class="hover:text-slate-600 font-medium flex items-center gap-1">
+          <span>✕</span>
+          <span>{{ tr('common.close') }}</span>
+        </button>
+        <button type="button" @click="openSettings(); showLoginModal = false;" class="hover:text-blue-600 flex items-center gap-1 font-medium">
+          <span>⚙️</span>
+          <span>{{ tr('settings.n8nWebhook') }}</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Benutzer-Menü / Schnellwechsel -->
+  <div v-if="showUserMenuModal" class="fixed inset-0 z-[60] bg-black/40 backdrop-blur-sm flex items-center justify-center p-4" @click.self="showUserMenuModal = false">
+    <div class="bg-white rounded-2xl p-5 w-full max-w-xs shadow-2xl border border-slate-200 text-center space-y-3 relative">
+      <button type="button" @click="showUserMenuModal = false" class="absolute top-4 right-4 w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-700 flex items-center justify-center text-xs font-bold transition" :aria-label="tr('common.close')">✕</button>
+      <div class="w-12 h-12 mx-auto rounded-full bg-blue-100 text-blue-700 text-2xl flex items-center justify-center">👤</div>
+      <div>
+        <h3 class="font-bold text-base text-slate-900">{{ currentUser?.name }}</h3>
+        <p class="text-xs text-slate-500">ID: <code>{{ currentUser?.id }}</code></p>
+      </div>
+      <div class="space-y-2 pt-2">
+        <button type="button" @click="switchUser" class="btn w-full bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs py-2.5 font-semibold">
+          🔄 {{ tr('auth.switchUser') }}
+        </button>
+        <button type="button" @click="logout" class="btn w-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs py-2.5 font-semibold border border-rose-200">
+          🔒 {{ tr('auth.logout') }}
+        </button>
+        <button type="button" @click="showUserMenuModal = false" class="btn w-full bg-white hover:bg-slate-50 text-slate-500 text-xs py-2">
+          {{ tr('common.cancel') }}
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Vorlagen aus GitHub-Bibliothek auswählen (Multi-Select) -->
+  <div v-if="showLibraryModal" class="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4" @click.self="showLibraryModal = false">
+    <div class="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      
+      <!-- Modal Header -->
+      <div class="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+        <div>
+          <h3 class="font-bold text-base text-slate-900 flex items-center gap-1.5">
+            <span>📚</span>
+            <span>{{ tr('settings.libraryModalTitle') }}</span>
+          </h3>
+          <p class="text-xs text-slate-500 mt-0.5">{{ tr('settings.libraryModalDesc') }}</p>
+        </div>
+        <button type="button" @click="showLibraryModal = false" class="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 flex items-center justify-center text-slate-600 font-bold transition">✕</button>
+      </div>
+
+      <!-- Suche & Schnellfilter -->
+      <div class="p-3 border-b border-slate-100 bg-white space-y-2">
+        <div class="relative flex items-center">
+          <span class="absolute left-3 text-slate-400 pointer-events-none text-sm select-none flex items-center justify-center">🔍</span>
+          <input v-model="librarySearch" type="text" :placeholder="tr('settings.librarySearchPlaceholder')" class="w-full pl-9 pr-9 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs outline-none focus:ring-2 focus:ring-blue-500 transition">
+          <button v-if="librarySearch" @click="librarySearch = ''" type="button" class="absolute right-2.5 w-5 h-5 rounded-full flex items-center justify-center text-xs text-slate-400 hover:text-slate-600 hover:bg-slate-200 transition">✕</button>
+        </div>
+        <div class="flex items-center justify-between text-xs text-slate-500 px-1">
+          <span>{{ tr('settings.libraryFound', { count: filteredLibrary.length }) }}</span>
+          <div class="flex items-center gap-2">
+            <button type="button" @click="selectAllUnsaved" class="text-blue-600 font-medium hover:underline">{{ tr('settings.selectAllNew') }}</button>
+            <span>·</span>
+            <button type="button" @click="selectedLibraryPaths = []" class="text-slate-400 hover:underline">{{ tr('settings.selectNone') }}</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Liste der Vorlagen mit Checkboxen -->
+      <div class="flex-1 overflow-y-auto p-3 space-y-2">
+        <div v-if="libLoading" class="text-center py-10 space-y-2">
+          <div class="inline-block animate-spin text-2xl">⏳</div>
+          <p class="text-xs text-slate-400">{{ tr('common.loading') }}</p>
+        </div>
+        <div v-else-if="!filteredLibrary.length" class="text-center py-10 text-xs text-slate-400">
+          {{ tr('alerts.noValidTemplate') }}
+        </div>
+
+        <label v-for="e in filteredLibrary" :key="e.path" 
+          :class="hasTemplate(e.path) ? 'bg-slate-50/70 border-slate-200 opacity-60 cursor-default' : (selectedLibraryPaths.includes(e.path) ? 'bg-blue-50/80 border-blue-400 ring-1 ring-blue-300 cursor-pointer' : 'bg-white hover:bg-slate-50 border-slate-200 cursor-pointer')" 
+          class="flex items-center gap-3 p-3 rounded-2xl border transition select-none">
+          
+          <input type="checkbox" 
+            :value="e.path" 
+            v-model="selectedLibraryPaths" 
+            :disabled="hasTemplate(e.path)"
+            class="w-5 h-5 rounded-lg border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-30">
+          
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center gap-2">
+              <span class="text-sm font-semibold text-slate-800 truncate">{{ e.name }}</span>
+              <span v-if="hasTemplate(e.path)" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 shrink-0">✓ {{ tr('settings.alreadySaved') }}</span>
+            </div>
+            <div class="text-[11px] text-slate-500 mt-0.5 flex items-center gap-2">
+              <span class="bg-slate-100 px-1.5 py-0.5 rounded text-slate-600 font-medium">{{ prettyCat(e.category) }}</span>
+              <span>·</span>
+              <span>{{ e.fieldsCount }} {{ tr('common.fields') }}</span>
+            </div>
+          </div>
+        </label>
+      </div>
+
+      <!-- Modal Footer -->
+      <div class="p-3 sm:p-4 border-t border-slate-100 bg-slate-50 flex items-center justify-between gap-3">
+        <button type="button" @click="showLibraryModal = false" class="btn bg-white border border-slate-200 text-slate-700 py-2.5 px-4 text-xs font-semibold">
+          {{ tr('common.cancel') }}
+        </button>
+
+        <button type="button" 
+          @click="addSelectedFromLibrary" 
+          :disabled="!selectedLibraryPaths.length || isAddingLibrary" 
+          class="btn bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white py-2.5 px-5 text-xs font-semibold flex items-center gap-2 shadow-sm">
+          <span v-if="isAddingLibrary" class="inline-block animate-spin">⏳</span>
+          <span v-else>＋</span>
+          <span>{{ isAddingLibrary ? tr('settings.addingTemplates') : (selectedLibraryPaths.length > 0 ? tr('settings.addSelected', { count: selectedLibraryPaths.length }) : tr('settings.addSelectedEmpty')) }}</span>
+        </button>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed, watch, nextTick } = Vue;
+const DEFAULT_LIB = 'https://github.com/ThZobel/MetaFold-Templates';
+// i18n Internationalization - Strukturiertes Übersetzungssystem (Deutsch / Englisch)
+const MESSAGES = {
+  de: {
+    steps: {
+      category: 'Kategorie',
+      template: 'Vorlage',
+      capture: 'Erfassen',
+      send: 'Senden'
+    },
+    common: {
+      settings: 'Einstellungen',
+      done: 'Fertig',
+      language: 'Sprache',
+      back: 'Zurück',
+      next: 'Weiter',
+      error: 'Fehler',
+      cancel: 'Abbrechen',
+      close: 'Schließen',
+      saved: 'Gespeichert',
+      save: 'Speichern',
+      rename: 'Umbenennen',
+      remove: 'Entfernen',
+      add: 'Hinzufügen',
+      loading: 'Lade …',
+      sending: 'Wird übertragen …',
+      of: 'von',
+      yes: 'Ja',
+      fields: 'Felder',
+      fieldsFilled: 'Feldern ausgefüllt',
+      template: 'Vorlage',
+      templates: 'Vorlagen',
+      savedSuccess: 'gespeichert',
+      selectPrompt: 'Auswählen …'
+    },
+    category: {
+      title: 'Was möchtest du erfassen?',
+      choose: 'Kategorie wählen',
+      noTemplates: 'Auf diesem Gerät sind noch keine Vorlagen gespeichert.',
+      fromLibrary: 'Aus Bibliothek wählen',
+      loadFile: 'Datei laden',
+      longPressHint: 'Tipp: Halte eine Kategorie gedrückt, um sie umzubenennen.'
+    },
+    template: {
+      choose: 'Vorlage wählen',
+      longPressHint: 'Tipp: Halte eine Vorlage gedrückt, um sie umzubenennen.'
+    },
+    rename: {
+      categoryTitle: 'Kategorie umbenennen',
+      templateTitle: 'Vorlage umbenennen',
+      hint: 'Wird nur lokal auf diesem Gerät gespeichert.',
+      categoryLabel: 'Name der Kategorie',
+      templateLabel: 'Name der Vorlage',
+      categorySelect: 'Kategorie zuordnen',
+      successCat: 'Kategorie umbenannt in „{name}“',
+      successTpl: 'Vorlage umbenannt in „{name}“'
+    },
+    voice: {
+      title: 'Allgemeine Sprachnotiz',
+      record: 'Aufnehmen',
+      stop: 'Stopp',
+      transcribing: 'Transkribiere...',
+      dictate: 'Diktieren',
+      listening: 'Hört zu …',
+      note: 'Sprachnotiz',
+      placeholder: 'Frei sprechen oder tippen: Besonderheiten, Beobachtungen … (Diktat bitte einheitlich auf Deutsch oder Englisch)',
+      placeholderWhisper: 'Frei sprechen oder tippen: Besonderheiten, Beobachtungen … (Whisper: gemischt Deutsch/Englisch möglich)',
+      placeholderBrowser: 'Frei sprechen oder tippen: Besonderheiten, Beobachtungen … (Browser: Diktat bitte einheitlich auf Deutsch)',
+      whisperActive: 'Whisper aktiv: Fachbegriffe & gemischtes Deutsch/Englisch im selben Satz werden perfekt erkannt.',
+      browserActive: 'Browser-Diktat aktiv: Bitte einheitlich auf Deutsch sprechen.',
+      whisperTranscribed: 'Mit Whisper transkribiert!',
+      noText: 'Kein Text erkannt',
+      audioFailed: 'Audio-Aufnahme fehlgeschlagen'
+    },
+    review: {
+      title: 'Prüfen & senden',
+      nothingRecorded: 'Noch nichts erfasst.',
+      missingRequired: 'Pflichtfelder fehlen:',
+      backToForm: 'Zurück zum Formular',
+      submit: 'Metadaten übertragen',
+      sendDirect: 'Direkt senden',
+      sendAi: 'Send to AI Assistant',
+      aiDraftTitle: 'Entwurf des KI-Assistenten',
+      aiDraftDesc: 'Bitte prüfe den Vorschlag vor dem Speichern:',
+      aiApprove: 'Freigeben & Speichern',
+      aiDiscard: 'Verwerfen',
+      editPrompt: 'Tippen zum Bearbeiten',
+      aiAdditionalNotes: 'Zusätzliche Notizen',
+      noFieldsDetected: 'Keine Metadatenfelder erkannt.',
+      aiPlaceholderNotes: 'Keine zusätzlichen Notizen',
+      success: 'Erfolgreich übertragen!',
+      newEntry: 'Neue Erfassung'
+    },
+    settings: {
+      title: 'Einstellungen',
+      language: 'Sprache',
+      integrations: 'Integrationen',
+      integrationsDesc: 'Aktivierte Integrationen erscheinen nach dem Erfassen zum An-/Abschalten. n8n führt sie anschließend aus.',
+      library: 'Template-Bibliothek',
+      repoLabel: 'GitHub-Repository mit templates-index.json',
+      loadLibrary: 'Bibliothek laden',
+      libraryError: 'Bibliothek konnte nicht geladen werden',
+      browseLibrary: 'Bibliothek durchsuchen',
+      browseLibraryCount: 'Bibliothek durchsuchen ({count} verfügbar)',
+      repoSettings: 'Repository-URL anpassen',
+      libraryModalTitle: 'Template-Bibliothek',
+      libraryModalDesc: 'Vorlagen zum Hinzufügen auswählen',
+      librarySearchPlaceholder: 'Vorlagen filtern...',
+      libraryFound: '{count} Vorlagen gefunden',
+      selectAllNew: 'Alle neuen',
+      selectNone: 'Keine',
+      alreadySaved: 'Bereits gespeichert',
+      addSelected: '{count} hinzufügen',
+      addSelectedEmpty: 'Auswahl hinzufügen',
+      addingTemplates: 'Wird hinzugefügt...',
+      loadJson: 'Datei laden',
+      loadJsonDesc: 'MetaFold-Template (.json) von deinem Laufwerk oder Share wählen. Es wird auf diesem Gerät gespeichert.',
+      chooseJson: 'JSON-Datei wählen',
+      myTemplates: 'Meine Vorlagen',
+      noneSaved: 'Noch keine gespeichert.',
+      n8nWebhook: 'n8n Webhook',
+      n8nMissing: 'Bitte trage in den Einstellungen (⚙️) eine n8n Webhook URL ein.',
+      whisperWebhook: 'n8n Whisper Webhook',
+      whisperDesc: 'Empfängt Audio als multipart/form-data (file) und antwortet mit { text: "..." } für zweisprachige Fachbegriffe.',
+      whisperMissing: 'Bitte trage in den Einstellungen (⚙️) eine Whisper Webhook URL ein.',
+      categoriesTitle: 'Kategorie-Namen (MetaFold Desktop)',
+      categoriesDesc: 'Ordnet Desktop-Kategorien (z. B. Kategorie 3 = Microscopy) benutzerdefinierte Namen zu.'
+    },
+    scanner: {
+      scan: 'Scan',
+      prompt: 'QR-Code oder Barcode in den Rahmen halten',
+      tagPrompt: 'Tag eingeben, Enter oder Komma',
+      cameraHttps: 'Kamera erfordert HTTPS und Browser-Unterstützung.',
+      cameraUnavailable: 'Kamera nicht verfügbar'
+    },
+    auth: {
+      title: 'Terminal-Anmeldung',
+      subtitle: 'Nutzer identifizieren & PIN eingeben',
+      identifyPrompt: 'Benutzername, Kürzel oder Chip-Scan',
+      identifyHint: 'Zebra/Honeywell Scanner & NFC tippen hier automatisch ein.',
+      pinPrompt: 'Bitte 4-stellige PIN eingeben',
+      loginBtn: 'Anmelden',
+      scanQr: 'QR scannen',
+      scanNfc: 'NFC scannen',
+      nfcListening: 'NFC bereit (Tag anhalten)...',
+      nfcUnsupported: 'Web NFC wird von diesem Browser nicht unterstützt.',
+      quickSelect: 'Schnellwahl (PoC)',
+      identifiedAs: 'Identifiziert als',
+      changeUser: 'Ändern',
+      logout: 'Abmelden',
+      switchUser: 'Nutzer wechseln',
+      loggedAs: 'Angemeldet als {name}',
+      loginSuccess: 'Willkommen, {name}!',
+      loginFailed: 'Ungültiger Benutzer oder falsche PIN.',
+      recordedBy: 'Erfasser',
+      kioskMode: 'Kiosk-Modus: Nach erfolgreichem Senden automatisch abmelden',
+      userManagement: 'Benutzerverwaltung & Terminal'
+    },
+    integrations: {
+      elabftwDesc: 'Elektronisches Laborbuch',
+      omeroDesc: 'Bilddatenmanagement',
+      rspaceDesc: 'Elektronisches Laborbuch'
+    },
+    alerts: {
+      speechHttps: 'Spracherkennung erfordert eine sichere Verbindung (HTTPS)!',
+      speechUnsupported: 'Dieser Browser unterstützt keine direkte Spracherkennung.',
+      sendError: 'Fehler beim Senden',
+      noValidTemplate: 'Keine gültige Vorlage gefunden.',
+      templatesUpdated: 'Vorlagen wurden aktualisiert – bitte neu laden.'
+    }
+  },
+  en: {
+    steps: {
+      category: 'Category',
+      template: 'Template',
+      capture: 'Record',
+      send: 'Send'
+    },
+    common: {
+      settings: 'Settings',
+      done: 'Done',
+      language: 'Language',
+      back: 'Back',
+      next: 'Next',
+      error: 'Error',
+      cancel: 'Cancel',
+      close: 'Close',
+      saved: 'Saved',
+      save: 'Save',
+      rename: 'Rename',
+      remove: 'Remove',
+      add: 'Add',
+      loading: 'Loading …',
+      sending: 'Sending …',
+      of: 'of',
+      yes: 'Yes',
+      fields: 'fields',
+      fieldsFilled: 'fields filled',
+      template: 'template',
+      templates: 'templates',
+      savedSuccess: 'saved',
+      selectPrompt: 'Select …'
+    },
+    category: {
+      title: 'What do you want to record?',
+      choose: 'Choose category',
+      noTemplates: 'No templates saved on this device yet.',
+      fromLibrary: 'Choose from library',
+      loadFile: 'Load file',
+      longPressHint: 'Tip: Touch & hold category to rename.'
+    },
+    template: {
+      choose: 'Choose template',
+      longPressHint: 'Tip: Touch & hold template to rename.'
+    },
+    rename: {
+      categoryTitle: 'Rename Category',
+      templateTitle: 'Rename Template',
+      hint: 'Saved locally on this device only.',
+      categoryLabel: 'Category name',
+      templateLabel: 'Template name',
+      categorySelect: 'Assign category',
+      successCat: 'Category renamed to "{name}"',
+      successTpl: 'Template renamed to "{name}"'
+    },
+    voice: {
+      title: 'General voice note',
+      record: 'Record',
+      stop: 'Stop',
+      transcribing: 'Transcribing...',
+      dictate: 'Dictate',
+      listening: 'Listening …',
+      note: 'Voice note',
+      placeholder: 'Speak or type: notes, observations … (Please dictate consistently in German or English)',
+      placeholderWhisper: 'Speak or type: notes, observations … (Whisper: mixed German & English supported)',
+      placeholderBrowser: 'Speak or type: notes, observations … (Browser: please dictate consistently in English)',
+      whisperActive: 'Whisper active: Technical terms & mixed German/English in the same sentence are recognized.',
+      browserActive: 'Browser dictation active: Please speak consistently in English.',
+      whisperTranscribed: 'Transcribed with Whisper!',
+      noText: 'No text recognized',
+      audioFailed: 'Audio recording failed'
+    },
+    review: {
+      title: 'Review & send',
+      nothingRecorded: 'Nothing recorded yet.',
+      missingRequired: 'Required fields missing:',
+      backToForm: 'Back to form',
+      submit: 'Send metadata',
+      sendDirect: 'Send direct',
+      sendAi: 'Send to AI Assistant',
+      aiDraftTitle: 'AI Assistant Draft',
+      aiDraftDesc: 'Please review the suggestion before saving:',
+      aiApprove: 'Approve & Save',
+      aiDiscard: 'Discard',
+      editPrompt: 'Tap to edit',
+      aiAdditionalNotes: 'Additional notes',
+      noFieldsDetected: 'No metadata fields detected.',
+      aiPlaceholderNotes: 'No additional notes',
+      success: 'Sent successfully!',
+      newEntry: 'New entry'
+    },
+    settings: {
+      title: 'Settings',
+      language: 'Language',
+      integrations: 'Integrations',
+      integrationsDesc: 'Enabled integrations appear after recording so you can switch them on or off. n8n then runs them.',
+      library: 'Template library',
+      repoLabel: 'GitHub repository with templates-index.json',
+      loadLibrary: 'Load library',
+      libraryError: 'Could not load library',
+      browseLibrary: 'Browse library',
+      browseLibraryCount: 'Browse library ({count} available)',
+      repoSettings: 'Change repository URL',
+      libraryModalTitle: 'Template Library',
+      libraryModalDesc: 'Select templates to add',
+      librarySearchPlaceholder: 'Filter templates...',
+      libraryFound: '{count} templates found',
+      selectAllNew: 'All new',
+      selectNone: 'None',
+      alreadySaved: 'Already saved',
+      addSelected: 'Add {count}',
+      addSelectedEmpty: 'Add selected',
+      addingTemplates: 'Adding...',
+      loadJson: 'Load file',
+      loadJsonDesc: 'Pick a MetaFold template (.json) from your drive or share. It is stored on this device.',
+      chooseJson: 'Choose JSON file',
+      myTemplates: 'My templates',
+      noneSaved: 'None saved yet.',
+      n8nWebhook: 'n8n Webhook',
+      n8nMissing: 'Please enter an n8n webhook URL in settings (⚙️).',
+      whisperWebhook: 'n8n Whisper Webhook',
+      whisperDesc: 'Receives audio as multipart/form-data (file) and responds with { text: "..." } for bilingual technical terms.',
+      whisperMissing: 'Please enter a Whisper webhook URL in settings (⚙️).',
+      categoriesTitle: 'Category Names (MetaFold Desktop)',
+      categoriesDesc: 'Maps desktop category IDs (e.g. Category 3 = Microscopy) to custom names.'
+    },
+    scanner: {
+      scan: 'Scan',
+      prompt: 'Hold QR code or barcode inside the frame',
+      tagPrompt: 'Type a tag, Enter or comma',
+      cameraHttps: 'Camera requires HTTPS and browser support.',
+      cameraUnavailable: 'Camera not available'
+    },
+    auth: {
+      title: 'Terminal Login',
+      subtitle: 'Identify user & enter PIN',
+      identifyPrompt: 'Username, ID or badge scan',
+      identifyHint: 'Zebra/Honeywell scanner & NFC type automatically here.',
+      pinPrompt: 'Please enter 4-digit PIN',
+      loginBtn: 'Sign in',
+      scanQr: 'Scan QR',
+      scanNfc: 'Scan NFC',
+      nfcListening: 'NFC ready (tap tag)...',
+      nfcUnsupported: 'Web NFC is not supported by this browser.',
+      quickSelect: 'Quick select (PoC)',
+      identifiedAs: 'Identified as',
+      changeUser: 'Change',
+      logout: 'Sign out',
+      switchUser: 'Switch user',
+      loggedAs: 'Logged in as {name}',
+      loginSuccess: 'Welcome, {name}!',
+      loginFailed: 'Invalid username or wrong PIN.',
+      recordedBy: 'Recorded by',
+      kioskMode: 'Kiosk mode: Automatically sign out after successful transfer',
+      userManagement: 'User Management & Terminal'
+    },
+    integrations: {
+      elabftwDesc: 'Electronic lab notebook',
+      omeroDesc: 'Image data management',
+      rspaceDesc: 'Electronic lab notebook'
+    },
+    alerts: {
+      speechHttps: 'Speech recognition requires a secure connection (HTTPS)!',
+      speechUnsupported: 'This browser does not support speech recognition.',
+      sendError: 'Error while sending',
+      noValidTemplate: 'No valid template found.',
+      templatesUpdated: 'Templates were updated – please reload them.'
+    }
+  }
+};
+
+// Fallback-Wörterbuch für abwärtskompatible Freitext-Aufrufe tr('Text')
+const EN_FALLBACK = {
+ 'Kategorie':'Category','Vorlage':'Template','Vorlagen':'Templates','Erfassen':'Record','Senden':'Send',
+ 'Was möchtest du erfassen?':'What do you want to record?','Kategorie wählen':'Choose category','Vorlage wählen':'Choose template',
+ 'Auf diesem Gerät sind noch keine Vorlagen gespeichert.':'No templates saved on this device yet.',
+ 'Aus Bibliothek wählen':'Choose from library','Datei laden':'Load file','Felder':'fields','Feldern ausgefüllt':'fields filled','von':'of',
+ 'Allgemeine Sprachnotiz':'General voice note','Aufnehmen':'Record','Stopp':'Stop',
+ 'Frei sprechen oder tippen: Besonderheiten, Probleme, Beobachtungen …':'Speak or type: notes, issues, observations …',
+ 'Auswählen':'Select','Ja':'Yes','Diktieren':'Dictate','Hört zu …':'Listening …',
+ 'Erfolgreich übertragen!':'Sent successfully!','Neue Erfassung':'New entry','Prüfen & senden':'Review & send','Sprachnotiz':'Voice note',
+ 'Noch nichts erfasst.':'Nothing recorded yet.','Pflichtfelder fehlen:':'Required fields missing:','Zurück zum Formular':'Back to form',
+ 'Wird übertragen …':'Sending …','Metadaten übertragen':'Send metadata','Zurück':'Back','Weiter':'Next',
+ 'Einstellungen':'Settings','Fertig':'Done','Sprache':'Language','Integrationen':'Integrations',
+ 'Aktivierte Integrationen erscheinen nach dem Erfassen zum An-/Abschalten. n8n führt sie anschließend aus.':'Enabled integrations appear after recording so you can switch them on or off. n8n then runs them.',
+ 'Elektronisches Laborbuch':'Electronic lab notebook','Bilddatenmanagement':'Image data management',
+ 'Template-Bibliothek':'Template library','GitHub-Repository mit':'GitHub repository with','Lade …':'Loading …','Bibliothek laden':'Load library',
+ 'Bibliothek konnte nicht geladen werden':'Library could not be loaded','Gespeichert':'Saved','Hinzufügen':'Add','gespeichert':'saved',
+ 'MetaFold-Template (.json) von deinem Laufwerk oder Share wählen. Es wird auf diesem Gerät gespeichert.':'Pick a MetaFold template (.json) from your drive or share. It is stored on this device.',
+ 'JSON-Datei wählen':'Choose JSON file','Meine Vorlagen':'My templates','Noch keine gespeichert.':'None saved yet.','Entfernen':'Remove',
+ 'Fehler':'Error','Fehler beim Senden':'Error while sending','Keine gültige Vorlage gefunden.':'No valid template found.',
+ 'Spracherkennung erfordert eine sichere Verbindung (HTTPS)!':'Speech recognition requires a secure connection (HTTPS)!',
+ 'Dieser Browser unterstützt keine direkte Spracherkennung.':'This browser does not support speech recognition.',
+ 'Bitte trage in den Einstellungen (⚙️) eine n8n Webhook URL ein.':'Please enter an n8n webhook URL in the settings (⚙️).',
+ 'QR-Code oder Barcode in den Rahmen halten':'Hold QR code or barcode inside the frame','Abbrechen':'Cancel',
+ 'Tag eingeben, Enter oder Komma':'Type a tag, Enter or comma','Kamera erfordert HTTPS und Browser-Unterstützung.':'Camera requires HTTPS and browser support.',
+ 'Kamera nicht verfügbar':'Camera not available','Vorlagen wurden aktualisiert – bitte neu laden.':'Templates were updated – please reload them.'
+};
+
+// Weitere Integrationen hier ergänzen; n8n führt sie anhand der IDs aus
+const INTEGRATIONS = [
+  { id: 'elabftw', name: 'elabFTW', icon: '🧪', descKey: 'integrations.elabftwDesc', desc: 'Elektronisches Laborbuch' },
+  { id: 'omero', name: 'OMERO', icon: '🔬', descKey: 'integrations.omeroDesc', desc: 'Bilddatenmanagement' },
+  { id: 'rspace', name: 'RSpace', icon: '📓', descKey: 'integrations.rspaceDesc', desc: 'Elektronisches Laborbuch' }
+];
+
+// github.com/owner/repo  ->  raw.githubusercontent.com/owner/repo/main/
+const rawBase = (u) => {
+  u = (u || '').trim();
+  const m = u.match(/github\.com\/([^\/]+)\/([^\/#?]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^\/]+))?\/?$/);
+  return m ? `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3] || 'main'}/` : u.replace(/\/?$/, '/');
+};
+const DEFAULT_CATEGORY_NAMES = {
+  category1: 'Standard',
+  category2: 'Projekte',
+  category3: 'Microscopy',
+  category4: 'Archiv'
+};
+
+const getCategoryNames = () => {
+  try {
+    const s = localStorage.getItem('metafold_category_names');
+    if (s) {
+      const parsed = JSON.parse(s);
+      return { ...DEFAULT_CATEGORY_NAMES, ...parsed };
+    }
+  } catch (_) {}
+  return { ...DEFAULT_CATEGORY_NAMES };
+};
+
+const prettyCat = (c, customMap = null) => {
+  if (!c) return 'Allgemein';
+  const names = customMap || getCategoryNames();
+  const m = String(c).match(/^category\s*(\d+)$/i) || String(c).match(/^kategorie\s*(\d+)$/i);
+  if (m) {
+    const key = 'category' + m[1];
+    return names[key] || ('Kategorie ' + m[1]);
+  }
+  return c;
+};
+
+// MetaFold-Template -> interne Form
+const parseTpl = (raw, id, fallback = 'Vorlage') => {
+  if (!raw || typeof raw !== 'object') return null;
+  let obj = {}, order = [];
+  const mf = raw.metadata && raw.metadata.fields;
+  if (mf && typeof mf === 'object') {
+    obj = mf;
+    order = Array.isArray(raw.metadata.fieldOrder) ? raw.metadata.fieldOrder
+      : Object.keys(mf).sort((a, b) => (mf[a].position ?? 0) - (mf[b].position ?? 0));
+  } else {
+    const list = Array.isArray(raw.fields) ? raw.fields : Array.isArray(raw.variables) ? raw.variables : null;
+    if (list) list.forEach((f, i) => { const k = f.key || f.name || `field_${i}`; obj[k] = f; order.push(k); });
+    else if (raw.fields && typeof raw.fields === 'object') { obj = raw.fields; order = Object.keys(obj); }
+  }
+  const fields = [];
+  for (const key of order) {
+    const f = obj[key];
+    if (!f || typeof f !== 'object') continue;
+    if (f.type === 'group') { fields.push({ key, label: f.label || key, type: 'group' }); continue; }
+    const t = f.type;
+    const type = t === 'multicheckbox' ? 'multicheckbox'
+      : (t === 'tags' || t === 'derived_from') ? 'tags'
+      : t === 'rating' ? 'rating'
+      : (t === 'dropdown' || t === 'select' || Array.isArray(f.options)) ? 'select'
+      : t === 'textarea' ? 'textarea' : t === 'checkbox' ? 'checkbox'
+      : ['number', 'date', 'time', 'email', 'url'].includes(t) ? t : 'text';
+    const dv = f.defaultValue ?? f.value ?? '';
+    fields.push({
+      key, label: f.label || key, type, origType: t,
+      options: Array.isArray(f.options) ? f.options : [],
+      required: !!f.required,
+      defaultValue: type === 'checkbox' ? !!dv
+        : (type === 'tags' || type === 'multicheckbox') ? (Array.isArray(dv) ? [...dv] : (dv ? [dv] : []))
+        : type === 'rating' ? (Number(dv) || 0) : dv,
+      description: f.description || ''
+    });
+  }
+  return {
+    id: id || String(raw.id || raw.name || fallback),
+    name: raw.name || raw.title || fallback,
+    category: prettyCat(raw.category || raw.group),
+    description: raw.description || '',
+    fields,
+    raw
+  };
+};
+
+createApp({
+  setup() {
+    const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+
+    const categoryNames = ref(getCategoryNames());
+    watch(categoryNames, v => localStorage.setItem('metafold_category_names', JSON.stringify(v)), { deep: true });
+
+    const onCategorySettingChange = (key) => {
+      const newName = categoryNames.value[key];
+      if (!newName) return;
+      templates.value.forEach(t => {
+        if (t.raw?.category === key) {
+          t.category = newName;
+        }
+      });
+      localStorage.setItem('metafold_templates', JSON.stringify(templates.value));
+    };
+
+    const config = ref({
+      libraryUrl: localStorage.getItem('metafold_library_url') || DEFAULT_LIB,
+      n8nWebhookUrl: localStorage.getItem('metafold_n8n_url') || '',
+      whisperWebhookUrl: localStorage.getItem('metafold_whisper_url') || ''
+    });
+    const speechMode = ref(localStorage.getItem('metafold_speech_mode') || 'browser');
+    const setSpeechMode = (m) => {
+      speechMode.value = m;
+      localStorage.setItem('metafold_speech_mode', m);
+    };
+    const stored = load('metafold_templates', []);
+    const seenTplKeys = new Set();
+    const templates = ref(stored.filter(t => t.raw).map(t => {
+      const p = parseTpl(t.raw, t.id, t.name);
+      if (!p) return null;
+      if (t.name) p.name = t.name;
+      if (t.category) {
+        if (t.category === 'Kategorie 3' || t.category === 'category3') {
+          p.category = categoryNames.value.category3 || 'Microscopy';
+        } else {
+          p.category = t.category;
+        }
+      }
+      // Deduplizieren nach ID oder normalisiertem Namen
+      const idKey = (p.id || '').trim().toLowerCase();
+      const nameKey = (p.name || '').trim().toLowerCase();
+      if ((idKey && seenTplKeys.has('id:' + idKey)) || (nameKey && seenTplKeys.has('name:' + nameKey))) {
+        return null;
+      }
+      if (idKey) seenTplKeys.add('id:' + idKey);
+      if (nameKey) seenTplKeys.add('name:' + nameKey);
+      return p;
+    }).filter(Boolean));
+    const droppedTpls = stored.length - templates.value.length;
+
+    // Sprache & Integrationen
+    const lang = ref(localStorage.getItem('metafold_lang') || ((navigator.language || 'de').startsWith('de') ? 'de' : 'en'));
+            // i18n Übersetzungsfunktion mit Dot-Notation & Parameter-Unterstützung (vollständig abgesichert)
+    const tr = (path, params = {}) => {
+      if (path == null) return '';
+      if (typeof path !== 'string') return String(path);
+      const current = lang.value || 'de';
+      // 1. Suche in strukturierten Messages
+      let val = path.split('.').reduce((o, k) => o?.[k], MESSAGES[current]);
+      // 2. Fallback auf Englisch
+      if (val === undefined && current !== 'en') {
+        val = path.split('.').reduce((o, k) => o?.[k], MESSAGES.en);
+      }
+      // 3. Fallback auf Legacy Freitext
+      if (val === undefined) {
+        val = (current === 'en' && EN_FALLBACK[path]) ? EN_FALLBACK[path] : path;
+      }
+      // 4. Parameter ersetzen {name}
+      if (typeof val === 'string' && params && typeof params === 'object') {
+        for (const [k, v] of Object.entries(params)) {
+          val = val.replace(new RegExp(`{${k}}`, 'g'), v);
+        }
+      }
+      return val ?? path;
+    };
+    const t = tr; // Alias
+    watch(lang, v => { localStorage.setItem('metafold_lang', v); document.documentElement.lang = v; }, { immediate: true });
+    const enabledIntegrations = ref(load('metafold_integrations', []));
+    watch(enabledIntegrations, v => localStorage.setItem('metafold_integrations', JSON.stringify(v)), { deep: true });
+    const integrationChoice = ref({});
+    const activeIntegrations = computed(() => INTEGRATIONS.filter(i => enabledIntegrations.value.includes(i.id)));
+    const integrationOn = (id) => integrationChoice.value[id] !== false;
+    watch(templates, v => localStorage.setItem('metafold_templates', JSON.stringify(v)), { deep: true });
+
+    // Wizard
+    const stepLabels = ['steps.category', 'steps.template', 'steps.capture', 'steps.send'];
+    const step = ref(1);
+    const selectedCategory = ref('');
+    const selectedTemplateId = ref('');
+    const formData = ref({});
+    const generalNote = ref('');
+    const sent = ref(false);
+    const serverEchoData = ref(null);
+    const isSubmitting = ref(false);
+    const sendError = ref('');
+    const editingField = ref(null);
+    const submitMode = ref('');
+    const aiDraft = ref(null);
+    const editingAiField = ref(null);
+
+    // Multi-User Terminal & Authentifizierung
+    const currentUser = ref(load('metafold_current_user', null));
+    const showLoginModal = ref(!currentUser.value);
+    const showUserMenuModal = ref(false);
+    const loginStep = ref(1); // 1 = identifier, 2 = PIN
+    const loginIdentifier = ref('');
+    const loginPin = ref('');
+    const isLoggingIn = ref(false);
+    const loginError = ref('');
+    const isNfcListening = ref(false);
+    const autoLogoutAfterSend = ref(load('metafold_autologout', false));
+    watch(autoLogoutAfterSend, v => localStorage.setItem('metafold_autologout', JSON.stringify(v)));
+    const loginInputRef = ref(null);
+    const n8nTestStatus = ref(null);
+    const isTestingN8n = ref(false);
+
+    // Einstellungen / Bibliothek
+    const showSettings = ref(false);
+    const library = ref([]);
+    const libLoading = ref(false);
+    const libError = ref('');
+    const showLibraryModal = ref(false);
+    const librarySearch = ref('');
+    const selectedLibraryPaths = ref([]);
+    const isAddingLibrary = ref(false);
+    const toast = ref('');
+    const toastOk = ref(true);
+    let toastTimer = null;
+    const flash = (msg, ok = true) => {
+      toast.value = msg; toastOk.value = ok;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.value = '', 3500);
+    };
+    if (droppedTpls) setTimeout(() => flash(tr('Vorlagen wurden aktualisiert – bitte neu laden.'), false), 400);
+
+    const categories = computed(() => {
+      const m = new Map();
+      templates.value.forEach(t => m.set(t.category, (m.get(t.category) || 0) + 1));
+      return [...m].map(([name, count]) => ({ name, count }));
+    });
+    const filteredTemplates = computed(() => templates.value.filter(t => t.category === selectedCategory.value));
+    const currentTemplate = computed(() => templates.value.find(t => t.id === selectedTemplateId.value));
+    const fieldTotal = (t) => t.fields.filter(f => f.type !== 'group').length;
+
+    const isEmpty = (v) => v == null || v === '' || v === false || v === 0 || (Array.isArray(v) && !v.length);
+
+    const formatFieldValue = (field, val) => {
+      if (val == null || val === '') return '';
+      if (field?.type === 'checkbox') {
+        return (val === true || val === 'true' || val === 'on' || val === 'Ja' || val === 'yes') ? ('✓ ' + tr('common.yes')) : '';
+      }
+      if (field?.type === 'rating') {
+        const num = Number(val) || 0;
+        return num > 0 ? ('★'.repeat(Math.min(5, num)) + '☆'.repeat(Math.max(0, 5 - num))) : '';
+      }
+      if (Array.isArray(val)) {
+        return val.join(', ');
+      }
+      return String(val);
+    };
+
+    const summaryRows = computed(() => (currentTemplate.value?.fields || [])
+      .filter(f => f.type !== 'group')
+      .map(f => {
+        const v = formData.value[f.key];
+        return { key: f.key, label: f.label || f.key, field: f, value: formatFieldValue(f, v) };
+      })
+      .filter(r => r.value !== '' && r.value != null));
+
+    const aiDraftRows = computed(() => {
+      if (!aiDraft.value || !aiDraft.value.metadata) return [];
+      return Object.entries(aiDraft.value.metadata)
+        .filter(([k, v]) => v !== '' && v != null && (!Array.isArray(v) || v.length > 0))
+        .map(([key, value]) => {
+          const field = currentTemplate.value?.fields.find(f => f.key === key) || { key, label: key, type: 'text' };
+          return {
+            key,
+            label: field.label || key,
+            field,
+            value: formatFieldValue(field, value)
+          };
+        });
+    });
+
+    const toggleAiMulti = (key, opt) => {
+      if (!aiDraft.value) return;
+      if (!aiDraft.value.metadata) aiDraft.value.metadata = {};
+      const arr = Array.isArray(aiDraft.value.metadata[key]) ? [...aiDraft.value.metadata[key]] : [];
+      const idx = arr.indexOf(opt);
+      if (idx >= 0) arr.splice(idx, 1);
+      else arr.push(opt);
+      aiDraft.value.metadata[key] = arr;
+    };
+
+    const missingRequired = computed(() => (currentTemplate.value?.fields || [])
+      .filter(f => f.required && f.type !== 'group' && isEmpty(formData.value[f.key])));
+
+    // Navigation
+    const canGo = (n) => !sent.value && (n === 1 || (n === 2 && !!selectedCategory.value) || (n >= 3 && !!currentTemplate.value));
+    const goStep = (n) => { if (canGo(n)) step.value = n; };
+    const initForm = () => {
+      formData.value = {};
+      (currentTemplate.value?.fields || []).forEach(f => {
+        if (f.type === 'group') return;
+        const d = f.defaultValue ?? '';
+        formData.value[f.key] = Array.isArray(d) ? [...d] : d;
+      });
+    };
+    const pickCategory = (c) => { selectedCategory.value = c; step.value = 2; };
+    const pickTemplate = (id) => {
+      const changed = id !== selectedTemplateId.value;
+      selectedTemplateId.value = id;
+      if (changed) initForm();
+      step.value = 3;
+    };
+    const resetWizard = () => {
+      sent.value = false; serverEchoData.value = null; step.value = 1; selectedCategory.value = ''; selectedTemplateId.value = '';
+      formData.value = {}; generalNote.value = ''; sendError.value = ''; integrationChoice.value = {};
+      editingField.value = null; submitMode.value = ''; aiDraft.value = null; editingAiField.value = null;
+    };
+
+    // Templates verwalten
+    const upsert = (p) => {
+      const cleanPName = (p.name || '').trim().toLowerCase();
+      const i = templates.value.findIndex(t => 
+        t.id === p.id || 
+        (cleanPName && t.name && t.name.trim().toLowerCase() === cleanPName)
+      );
+      if (i >= 0) templates.value.splice(i, 1, p); else templates.value.push(p);
+    };
+    const hasTemplate = (idOrPath) => {
+      if (!idOrPath) return false;
+      const cleanPathName = String(idOrPath).replace(/^.*[\\\/]/, '').replace(/\.json$/i, '').trim().toLowerCase();
+      return templates.value.some(t => 
+        t.id === idOrPath || 
+        t.id?.toLowerCase() === idOrPath.toLowerCase() ||
+        (t.name && (t.name.trim().toLowerCase() === cleanPathName || t.name.trim().toLowerCase() === String(idOrPath).trim().toLowerCase()))
+      );
+    };
+    const removeTemplate = (id) => {
+      templates.value = templates.value.filter(t => t.id !== id);
+      if (selectedTemplateId.value === id || !categories.value.some(c => c.name === selectedCategory.value)) resetWizard();
+    };
+
+    const loadLibrary = async () => {
+      libLoading.value = true; libError.value = '';
+      try {
+        const res = await fetch(rawBase(config.value.libraryUrl) + 'templates-index.json?t=' + Date.now());
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (!Array.isArray(data) || !data.length) throw new Error('Index leer');
+        
+        // Dubletten im GitHub-Index nach Pfad und Name filtern
+        const seenLib = new Set();
+        library.value = data.filter(e => {
+          const pathKey = (e.path || e.id || '').toLowerCase();
+          const nameKey = (e.name || '').trim().toLowerCase();
+          if ((pathKey && seenLib.has('p:' + pathKey)) || (nameKey && seenLib.has('n:' + nameKey))) {
+            return false;
+          }
+          if (pathKey) seenLib.add('p:' + pathKey);
+          if (nameKey) seenLib.add('n:' + nameKey);
+          return true;
+        });
+      } catch (e) {
+        libError.value = `${tr('Bibliothek konnte nicht geladen werden')} (${e.message}).`;
+      } finally { libLoading.value = false; }
+    };
+
+    const filteredLibrary = computed(() => {
+      const q = (librarySearch.value || '').trim().toLowerCase();
+      if (!q) return library.value;
+      return library.value.filter(e => 
+        (e.name || '').toLowerCase().includes(q) ||
+        (e.category || '').toLowerCase().includes(q)
+      );
+    });
+
+    const selectAllUnsaved = () => {
+      selectedLibraryPaths.value = filteredLibrary.value
+        .filter(e => !hasTemplate(e.path))
+        .map(e => e.path);
+    };
+
+    const openLibraryModal = async () => {
+      showLibraryModal.value = true;
+      selectedLibraryPaths.value = [];
+      librarySearch.value = '';
+      if (!library.value.length) {
+        await loadLibrary();
+      }
+    };
+
+    const addSelectedFromLibrary = async () => {
+      if (!selectedLibraryPaths.value.length) return;
+      isAddingLibrary.value = true;
+      let added = 0;
+      try {
+        for (const p of selectedLibraryPaths.value) {
+          const e = library.value.find(item => item.path === p);
+          if (!e) continue;
+          const res = await fetch(rawBase(config.value.libraryUrl) + e.path);
+          if (!res.ok) continue;
+          const parsed = parseTpl(await res.json(), e.path, e.name);
+          if (parsed) {
+            upsert(parsed);
+            added++;
+          }
+        }
+        if (added > 0) {
+          flash(`✓ ${added} ${added === 1 ? tr('common.template') : tr('common.templates')} ${tr('common.savedSuccess')}!`);
+          showLibraryModal.value = false;
+          selectedLibraryPaths.value = [];
+        } else {
+          flash(tr('alerts.noValidTemplate'), false);
+        }
+      } catch (err) {
+        flash(tr('common.error') + ': ' + err.message, false);
+      } finally {
+        isAddingLibrary.value = false;
+      }
+    };
+
+    const addFromLibrary = async (e) => {
+      try {
+        const res = await fetch(rawBase(config.value.libraryUrl) + e.path);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const p = parseTpl(await res.json(), e.path, e.name);
+        if (!p) throw new Error('Ungültiges Format');
+        upsert(p);
+        flash(`✓ „${p.name}“ ${tr('gespeichert')}`);
+      } catch (err) { flash(tr('Fehler') + ': ' + err.message, false); }
+    };
+    const onFiles = async (ev) => {
+      let n = 0;
+      for (const f of [...ev.target.files]) {
+        try {
+          const raw = JSON.parse(await f.text());
+          const list = Array.isArray(raw) ? raw : [raw];
+          list.forEach((r, i) => {
+            const p = parseTpl(r, 'file:' + f.name + (list.length > 1 ? '#' + i : ''), f.name.replace(/\.json$/i, ''));
+            if (p) { upsert(p); n++; }
+          });
+        } catch (e) { console.warn('Datei übersprungen:', f.name, e); }
+      }
+      ev.target.value = '';
+      n ? flash(`✓ ${n} ${tr(n > 1 ? 'Vorlagen' : 'Vorlage')} ${tr('gespeichert')}`) : flash(tr('Keine gültige Vorlage gefunden.'), false);
+    };
+
+    const openSettings = () => { showSettings.value = true; if (!library.value.length) loadLibrary(); };
+    const closeSettings = () => {
+      localStorage.setItem('metafold_library_url', config.value.libraryUrl);
+      localStorage.setItem('metafold_n8n_url', config.value.n8nWebhookUrl);
+      localStorage.setItem('metafold_whisper_url', config.value.whisperWebhookUrl || '');
+      localStorage.setItem('metafold_category_names', JSON.stringify(categoryNames.value));
+      showSettings.value = false;
+    };
+
+    // Rename Modal (Kategorien & Templates)
+    const renameModal = ref({
+      show: false,
+      type: 'category', // 'category' | 'template'
+      target: '',
+      name: '',
+      category: ''
+    });
+    const renameInputRef = ref(null);
+
+    const availableCategories = computed(() => {
+      const set = new Set();
+      Object.values(categoryNames.value).forEach(v => { if (v && String(v).trim()) set.add(String(v).trim()); });
+      templates.value.forEach(t => { if (t.category) set.add(t.category); });
+      return Array.from(set).sort();
+    });
+
+    const openRenameCategory = (name) => {
+      renameModal.value = {
+        show: true,
+        type: 'category',
+        target: name,
+        name: name,
+        category: ''
+      };
+      nextTick(() => {
+        renameInputRef.value?.focus();
+        renameInputRef.value?.select();
+      });
+    };
+
+    const openRenameTemplate = (tpl) => {
+      renameModal.value = {
+        show: true,
+        type: 'template',
+        target: tpl.id,
+        name: tpl.name,
+        category: tpl.category
+      };
+      nextTick(() => {
+        renameInputRef.value?.focus();
+        renameInputRef.value?.select();
+      });
+    };
+
+    const closeRename = () => {
+      renameModal.value.show = false;
+    };
+
+    const saveRename = () => {
+      const newName = (renameModal.value.name || '').trim();
+      if (!newName) return;
+
+      if (renameModal.value.type === 'category') {
+        const oldName = renameModal.value.target;
+        if (newName !== oldName) {
+          templates.value.forEach(t => {
+            if (t.category === oldName) {
+              t.category = newName;
+            }
+          });
+          for (const [k, v] of Object.entries(categoryNames.value)) {
+            if (v === oldName || k === oldName || (k === 'category3' && oldName === 'Microscopy')) {
+              categoryNames.value[k] = newName;
+            }
+          }
+          localStorage.setItem('metafold_category_names', JSON.stringify(categoryNames.value));
+          localStorage.setItem('metafold_templates', JSON.stringify(templates.value));
+          if (selectedCategory.value === oldName) {
+            selectedCategory.value = newName;
+          }
+          flash(`✓ ${tr('rename.successCat', { name: newName })}`);
+        }
+      } else if (renameModal.value.type === 'template') {
+        const tpl = templates.value.find(t => t.id === renameModal.value.target);
+        if (tpl) {
+          tpl.name = newName;
+          if (renameModal.value.category) {
+            tpl.category = renameModal.value.category;
+          }
+          localStorage.setItem('metafold_templates', JSON.stringify(templates.value));
+          flash(`✓ ${tr('rename.successTpl', { name: newName })}`);
+        }
+      }
+      closeRename();
+    };
+
+    // Long-press Steuerung für Mobilgeräte & Desktop
+    let longPressTimer = null;
+    let longPressFired = false;
+    let touchStartX = 0;
+    let touchStartY = 0;
+
+    const startLongPress = (callback, e) => {
+      longPressFired = false;
+      if (e.touches && e.touches[0]) {
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+      } else if (e.clientX != null) {
+        touchStartX = e.clientX;
+        touchStartY = e.clientY;
+      }
+      clearTimeout(longPressTimer);
+      longPressTimer = setTimeout(() => {
+        longPressFired = true;
+        navigator.vibrate?.(40);
+        callback();
+      }, 500);
+    };
+
+    const cancelLongPress = (e) => {
+      if (e && e.touches && e.touches[0]) {
+        const dx = Math.abs(e.touches[0].clientX - touchStartX);
+        const dy = Math.abs(e.touches[0].clientY - touchStartY);
+        if (dx > 10 || dy > 10) {
+          clearTimeout(longPressTimer);
+        }
+        return;
+      } else if (e && e.clientX != null) {
+        const dx = Math.abs(e.clientX - touchStartX);
+        const dy = Math.abs(e.clientY - touchStartY);
+        if (dx > 6 || dy > 6) {
+          clearTimeout(longPressTimer);
+        }
+        return;
+      }
+      clearTimeout(longPressTimer);
+    };
+
+    const endLongPress = () => {
+      clearTimeout(longPressTimer);
+      if (longPressFired) {
+        setTimeout(() => { longPressFired = false; }, 350);
+      }
+    };
+
+    const onCardClick = (action) => {
+      if (longPressFired) {
+        longPressFired = false;
+        return;
+      }
+      action();
+    };
+
+    // Tags: Enter oder Komma übernimmt
+    const tagDraft = ref({});
+    const addTags = (key, raw) => {
+      const cur = formData.value[key] || [];
+      String(raw).split(/[,;\n]/).map(x => x.trim()).filter(Boolean).forEach(p => { if (!cur.includes(p)) cur.push(p); });
+      formData.value[key] = cur;
+    };
+    const commitTag = (key) => { addTags(key, tagDraft.value[key] || ''); tagDraft.value[key] = ''; };
+    const onTagInput = (key, e) => {
+      let v = e.target.value;
+      if (/[,;]/.test(v)) {                       // auch für Handy-Tastaturen ohne keydown-Code
+        const parts = v.split(/[,;]/); v = parts.pop();
+        addTags(key, parts.join(','));
+        e.target.value = v;
+      }
+      tagDraft.value[key] = v;
+    };
+    const removeTag = (key, i) => formData.value[key].splice(i, 1);
+    const setRating = (key, n) => { formData.value[key] = formData.value[key] === n ? 0 : n; };
+    const toggleMulti = (key, o) => {
+      const cur = formData.value[key] || [];
+      const i = cur.indexOf(o);
+      if (i >= 0) cur.splice(i, 1); else cur.push(o);
+      formData.value[key] = cur;
+    };
+
+    // Scan (Kamera: QR-Code / Barcode)
+    const scanable = (f) => ['url', 'tags', 'id_anchor', 'derived_from'].includes(f.origType)
+      || (f.type === 'text' && /\b(id|nr|nummer|number|code|barcode|serial|slide|plate|lot|charge|batch|rrid|catalog|katalog)\b/i.test((f.key + ' ' + f.label).replace(/[_\-.]/g, ' ')));
+    const scanning = ref(false);
+    const scanVideo = ref(null);
+    let scanKey = null, scanStream = null, scanRaf = 0;
+    let scanMode = 'field'; // 'field' oder 'auth'
+    const stopScan = () => {
+      cancelAnimationFrame(scanRaf);
+      scanStream?.getTracks().forEach(t => t.stop());
+      scanStream = null; scanning.value = false;
+    };
+    const applyScan = (val) => {
+      const f = currentTemplate.value?.fields.find(x => x.key === scanKey);
+      if (f?.type === 'tags') addTags(scanKey, val.replace(/,/g, ' ')); else formData.value[scanKey] = val;
+      navigator.vibrate?.(60);
+    };
+    const openScan = async (key, mode = 'field') => {
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { alert(tr('scanner.cameraHttps') || 'Kamera erfordert HTTPS und Browser-Unterstützung.'); return; }
+      scanKey = key; scanMode = mode; scanning.value = true;
+      try {
+        scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+        await nextTick();
+        const v = scanVideo.value;
+        v.srcObject = scanStream;
+        await v.play();
+        const det = window.BarcodeDetector ? new BarcodeDetector() : null;   // sonst jsQR (nur QR)
+        const cv = document.createElement('canvas');
+        const cx = cv.getContext('2d', { willReadFrequently: true });
+        let last = 0;
+        const tick = async (ts) => {
+          if (!scanning.value) return;
+          if (ts - last > 150 && v.readyState >= 2) {
+            last = ts;
+            try {
+              let val = '';
+              if (det) { val = (await det.detect(v))[0]?.rawValue || ''; }
+              else if (window.jsQR) {
+                cv.width = v.videoWidth; cv.height = v.videoHeight;
+                cx.drawImage(v, 0, 0);
+                const img = cx.getImageData(0, 0, cv.width, cv.height);
+                val = jsQR(img.data, img.width, img.height)?.data || '';
+              }
+              if (val) {
+                navigator.vibrate?.(60);
+                if (scanMode === 'auth') {
+                  loginIdentifier.value = val;
+                  stopScan();
+                  proceedToPin();
+                } else {
+                  applyScan(val);
+                  stopScan();
+                }
+                return;
+              }
+            } catch (_) { /* nächster Frame */ }
+          }
+          scanRaf = requestAnimationFrame(tick);
+        };
+        scanRaf = requestAnimationFrame(tick);
+      } catch (e) { stopScan(); alert(tr('scanner.cameraUnavailable') + ': ' + e.message); }
+    };
+
+    const startLoginQrScan = () => {
+      openScan('__auth_login', 'auth');
+    };
+
+    const startWebNfcScan = async () => {
+      if (!('NDEFReader' in window)) {
+        flash(tr('auth.nfcUnsupported'), false);
+        return;
+      }
+      try {
+        const ndef = new window.NDEFReader();
+        await ndef.scan();
+        isNfcListening.value = true;
+        flash(tr('auth.nfcListening'), true);
+        ndef.onreading = (event) => {
+          isNfcListening.value = false;
+          let text = '';
+          if (event.message?.records) {
+            for (const record of event.message.records) {
+              if (record.recordType === 'text') {
+                const textDecoder = new TextDecoder(record.encoding || 'utf-8');
+                text = textDecoder.decode(record.data);
+              }
+            }
+          }
+          const val = text || event.serialNumber || '';
+          if (val) {
+            navigator.vibrate?.([50, 50, 50]);
+            loginIdentifier.value = val;
+            proceedToPin();
+          }
+        };
+        ndef.onreadingerror = () => {
+          flash('NFC Lesefehler – bitte erneut versuchen.', false);
+        };
+      } catch (err) {
+        isNfcListening.value = false;
+        flash('NFC: ' + err.message, false);
+      }
+    };
+
+    const testN8nConnection = async () => {
+      if (!config.value.n8nWebhookUrl) {
+        n8nTestStatus.value = {
+          ok: false,
+          message: 'Keine URL angegeben',
+          details: 'Bitte trage zuerst eine gültige n8n Webhook-URL ein.'
+        };
+        return;
+      }
+      isTestingN8n.value = true;
+      n8nTestStatus.value = null;
+      const url = config.value.n8nWebhookUrl.trim();
+
+      // Vorab-Check auf Mixed Content (HTTPS -> HTTP)
+      if (window.location.protocol === 'https:' && url.startsWith('http:')) {
+        n8nTestStatus.value = {
+          ok: false,
+          message: 'Mixed-Content-Blockade (HTTPS -> HTTP)',
+          details: 'Die PWA läuft über eine sichere HTTPS-Verbindung. Browser blockieren unverschlüsselte HTTP-Verbindungen. Bitte binde n8n über HTTPS an (z. B. https://... oder über n8n Cloud / Reverse Proxy).'
+        };
+        isTestingN8n.value = false;
+        return;
+      }
+
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'ping', client: 'MetaFold PWA v3' })
+        });
+
+        if (!res.ok) {
+          n8nTestStatus.value = {
+            ok: false,
+            message: `HTTP-Fehler ${res.status}`,
+            details: res.status === 404
+              ? 'Webhook nicht gefunden (HTTP 404).\nPrüfe die URL und stelle sicher, dass der Workflow in n8n oben rechts auf „Active“ geschaltet ist (bei /webhook/...) bzw. im Test-Modus aktiv ist.'
+              : `n8n antwortete mit Fehlerstatus HTTP ${res.status}.`
+          };
+          return;
+        }
+
+        const data = await res.json().catch(() => null);
+        n8nTestStatus.value = {
+          ok: true,
+          message: data?.message || 'Verbindung zu n8n erfolgreich!',
+          details: 'Der Webhook ist erreichbar und antwortet mit korrekten CORS-Headern.'
+        };
+      } catch (err) {
+        const isFetchFail = err.message && (err.message.includes('Failed to fetch') || err.message.includes('NetworkError'));
+        n8nTestStatus.value = {
+          ok: false,
+          message: isFetchFail ? 'Verbindungsfehler (Failed to fetch)' : ('Fehler: ' + err.message),
+          details: 'Mögliche Ursachen:\n' +
+            '1. Ist der Workflow in n8n aktiv? (Oben rechts Schalter auf „Active“, falls /webhook/... genutzt wird; oder im Bearbeitungsmodus auf „Test step“ klicken, falls /webhook-test/... genutzt wird).\n' +
+            '2. Ist n8n über das Netzwerk/WLAN von diesem Mobilgerät erreichbar?\n' +
+            '3. Bei selbst gehostetem n8n: Verwende HTTPS oder prüfe CORS-Einstellungen.'
+        };
+      } finally {
+        isTestingN8n.value = false;
+      }
+    };
+
+    const proceedToPin = () => {
+      if (!loginIdentifier.value.trim()) return;
+      loginStep.value = 2;
+      loginPin.value = '';
+      loginError.value = '';
+    };
+
+    const pressPinDigit = (d) => {
+      if (loginPin.value.length < 6) {
+        loginPin.value += String(d);
+        if (loginPin.value.length === 4) {
+          submitLogin();
+        }
+      }
+    };
+
+    const openLogin = () => {
+      loginStep.value = 1;
+      loginIdentifier.value = '';
+      loginPin.value = '';
+      loginError.value = '';
+      showLoginModal.value = true;
+      nextTick(() => {
+        loginInputRef.value?.focus();
+      });
+    };
+
+    const submitLogin = async () => {
+      if (!loginIdentifier.value.trim() || !loginPin.value) return;
+      if (!config.value.n8nWebhookUrl) {
+        loginError.value = 'Bitte zuerst in den Einstellungen (⚙️) die n8n Webhook-URL eintragen.';
+        return;
+      }
+      isLoggingIn.value = true;
+      loginError.value = '';
+      const url = config.value.n8nWebhookUrl.trim();
+
+      if (window.location.protocol === 'https:' && url.startsWith('http:')) {
+        loginError.value = 'Mixed Content: HTTPS -> HTTP blockiert. Bitte n8n über HTTPS konfigurieren.';
+        isLoggingIn.value = false;
+        return;
+      }
+
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'login',
+            identifier: loginIdentifier.value.trim(),
+            pin: loginPin.value.trim()
+          })
+        });
+        if (!res.ok) {
+          if (res.status === 404) {
+            throw new Error('Webhook nicht gefunden (HTTP 404). Ist der Workflow in n8n aktiv?');
+          }
+          throw new Error('HTTP ' + res.status);
+        }
+        const data = await res.json().catch(() => null);
+        if (data && (data.status === 'success' || data.authenticated === true)) {
+          currentUser.value = {
+            id: data.user?.id || loginIdentifier.value.trim(),
+            name: data.user?.name || loginIdentifier.value.trim(),
+            badge_id: data.user?.badge_id || loginIdentifier.value.trim(),
+            pin: loginPin.value.trim()
+          };
+          localStorage.setItem('metafold_current_user', JSON.stringify(currentUser.value));
+          showLoginModal.value = false;
+          loginPin.value = '';
+          loginError.value = '';
+          flash(tr('auth.loginSuccess', { name: currentUser.value.name }), true);
+        } else {
+          loginError.value = data?.message || tr('auth.loginFailed');
+          loginPin.value = '';
+        }
+      } catch (err) {
+        let msg = err.message || '';
+        if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
+          msg = 'Verbindungsfehler (Failed to fetch). Prüfe in den Einstellungen (⚙️), ob n8n erreichbar und der Workflow aktiv ist.';
+        }
+        loginError.value = msg;
+        loginPin.value = '';
+      } finally {
+        isLoggingIn.value = false;
+      }
+    };
+
+    const logout = () => {
+      currentUser.value = null;
+      localStorage.removeItem('metafold_current_user');
+      showUserMenuModal.value = false;
+      openLogin();
+    };
+
+    const switchUser = () => {
+      showUserMenuModal.value = false;
+      openLogin();
+    };
+
+    const closeLogin = () => {
+      showLoginModal.value = false;
+      loginStep.value = 1;
+      loginPin.value = '';
+      loginError.value = '';
+      isNfcListening.value = false;
+    };
+
+    // Globaler Keyboard-Listener: Escape schließt aktive Dialoge
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (scanning.value) { stopScan(); return; }
+        if (showLibraryModal.value) { showLibraryModal.value = false; return; }
+        if (renameModal.value.show) { closeRename(); return; }
+        if (showUserMenuModal.value) { showUserMenuModal.value = false; return; }
+        if (showLoginModal.value) { closeLogin(); return; }
+        if (showSettings.value) { closeSettings(); return; }
+      }
+    });
+
+    const openUserMenu = () => {
+      showUserMenuModal.value = true;
+    };
+
+
+    // Sprach-Erfassung (Whisper Audio & Web Speech API)
+    const activeSpeechField = ref(null);
+    const isRecordingAudio = ref(false);
+    const isTranscribing = ref(false);
+    const recordingTarget = ref(null);
+    const recordingSeconds = ref(0);
+    let timerInterval = null;
+    let mediaRecorder = null;
+    let audioStream = null;
+    let audioChunks = [];
+
+    let rec = null, target = null, wantOn = false, committed = '';
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const getVal = (k) => k === '__general' ? generalNote.value : (formData.value[k] || '');
+    const setVal = (k, v) => { if (k === '__general') generalNote.value = v; else formData.value[k] = v; };
+    const join = (a, b) => [a, b].filter(Boolean).join(' ');
+
+    const formatTimer = (sec) => {
+      const m = Math.floor(sec / 60).toString().padStart(2, '0');
+      const s = (sec % 60).toString().padStart(2, '0');
+      return `${m}:${s}`;
+    };
+
+    const isRecordingNow = (key) => {
+      return (speechMode.value === 'whisper' && isRecordingAudio.value && recordingTarget.value === key) ||
+             (speechMode.value === 'browser' && activeSpeechField.value === key);
+    };
+
+    // --- 1. Whisper Audio-Aufnahme (MediaRecorder -> n8n) ---
+    const startAudioRecording = async (key) => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        alert(tr('Kamera und Mikrofon erfordern HTTPS und Browser-Unterstützung.'));
+        return;
+      }
+      try {
+        audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioChunks = [];
+        recordingTarget.value = key;
+        recordingSeconds.value = 0;
+
+        // Codec-Wahl: webm/opus für Chrome/Firefox, mp4/aac für Safari
+        let mimeType = 'audio/webm;codecs=opus';
+        if (!MediaRecorder.isTypeSupported(mimeType)) {
+          mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' :
+                     MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '';
+        }
+
+        mediaRecorder = mimeType ? new MediaRecorder(audioStream, { mimeType }) : new MediaRecorder(audioStream);
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) audioChunks.push(e.data);
+        };
+
+        mediaRecorder.onstop = async () => {
+          clearInterval(timerInterval);
+          if (audioStream) {
+            audioStream.getTracks().forEach(t => t.stop());
+            audioStream = null;
+          }
+          isRecordingAudio.value = false;
+
+          if (audioChunks.length === 0) {
+            recordingTarget.value = null;
+            return;
+          }
+
+          const blobType = mediaRecorder.mimeType || 'audio/webm';
+          const audioBlob = new Blob(audioChunks, { type: blobType });
+          await transcribeWithWhisper(audioBlob, key);
+        };
+
+        mediaRecorder.start(250); // Chunks alle 250ms
+        isRecordingAudio.value = true;
+        timerInterval = setInterval(() => { recordingSeconds.value++; }, 1000);
+
+      } catch (err) {
+        console.error('Audio-Startfehler:', err);
+        alert(tr('Audio-Aufnahme fehlgeschlagen') + ': ' + err.message);
+        isRecordingAudio.value = false;
+        recordingTarget.value = null;
+      }
+    };
+
+    const stopAudioRecording = () => {
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+      }
+    };
+
+    // Senden des Audios an den n8n Whisper-Webhook
+    const transcribeWithWhisper = async (audioBlob, key) => {
+      const whisperUrl = config.value.whisperWebhookUrl || config.value.n8nWebhookUrl;
+      if (!whisperUrl) {
+        alert(tr('Bitte trage in den Einstellungen (⚙️) eine Whisper Webhook URL ein.'));
+        openSettings();
+        recordingTarget.value = null;
+        return;
+      }
+
+      isTranscribing.value = true;
+      try {
+        const formDataPayload = new FormData();
+        const ext = audioBlob.type.includes('mp4') ? 'mp4' : 'webm';
+        formDataPayload.append('file', audioBlob, `voice_${Date.now()}.${ext}`);
+        formDataPayload.append('field', key);
+        formDataPayload.append('template_id', currentTemplate.value?.id || '');
+        formDataPayload.append('timestamp', new Date().toISOString());
+
+        const res = await fetch(whisperUrl, {
+          method: 'POST',
+          body: formDataPayload
+        });
+
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+
+        const data = await res.json();
+        const text = (data.text || data.transcript || data.transcription ||
+                     (Array.isArray(data) && data[0] && (data[0].text || data[0].transcript)) || '').trim();
+
+        if (text) {
+          const current = getVal(key).trim();
+          setVal(key, join(current, text));
+          flash('✨ ' + tr('Mit Whisper transkribiert!'));
+        } else {
+          console.warn('Keine Text-Rückgabe von Whisper:', data);
+          flash(tr('Kein Text erkannt'), false);
+        }
+      } catch (err) {
+        console.error('Whisper-Transkriptionsfehler:', err);
+        alert(tr('Fehler beim Senden') + ' (Whisper): ' + err.message);
+      } finally {
+        isTranscribing.value = false;
+        recordingTarget.value = null;
+      }
+    };
+
+    // --- 2. Klassisches Browser-Diktat (Web Speech API) ---
+    const startBrowserSpeech = () => {
+      rec = new SR();
+      rec.lang = lang.value === 'en' ? 'en-US' : 'de-DE';
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.onresult = (e) => {
+        let fin = '', interim = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const t = e.results[i][0].transcript.trim();
+          if (e.results[i].isFinal) fin = join(fin, t); else interim = join(interim, t);
+        }
+        if (fin) committed = join(committed, fin);
+        if (target) setVal(target, join(committed, interim));
+      };
+      rec.onerror = (e) => {
+        if (!['no-speech', 'aborted'].includes(e.error)) { console.error('Sprachfehler:', e.error); wantOn = false; }
+      };
+      rec.onend = () => {
+        if (wantOn) { try { startBrowserSpeech(); return; } catch (_) {} }
+        wantOn = false; target = null; activeSpeechField.value = null;
+      };
+      rec.start();
+    };
+
+    const toggleBrowserSpeech = (key) => {
+      if (!window.isSecureContext) { alert(tr('Spracherkennung erfordert eine sichere Verbindung (HTTPS)!')); return; }
+      if (!SR) { alert(tr('Dieser Browser unterstützt keine direkte Spracherkennung.')); return; }
+      if (activeSpeechField.value) { wantOn = false; rec?.stop(); return; }
+      const f = currentTemplate.value?.fields.find(x => x.key === key);
+      wantOn = key === '__general' || f?.type === 'textarea';
+      target = key; committed = getVal(key).trim();
+      activeSpeechField.value = key;
+      try { startBrowserSpeech(); } catch (e) { console.warn(e); wantOn = false; target = null; activeSpeechField.value = null; }
+    };
+
+    // Haupt-Umschalter je nach gewähltem Modus
+    const handleSpeechAction = (key) => {
+      if (speechMode.value === 'whisper') {
+        if (isRecordingAudio.value) {
+          stopAudioRecording();
+        } else {
+          startAudioRecording(key);
+        }
+      } else {
+        toggleBrowserSpeech(key);
+      }
+    };
+
+    // An n8n senden (mode: 'direct' oder 'ai_assistant')
+    const sendPayload = async (mode = 'direct') => {
+      if (!currentUser.value) {
+        openLogin();
+        return;
+      }
+      if (!config.value.n8nWebhookUrl) {
+        alert(tr('Bitte trage in den Einstellungen (⚙️) eine n8n Webhook URL ein.'));
+        openSettings();
+        return;
+      }
+      isSubmitting.value = true; sendError.value = ''; serverEchoData.value = null;
+      submitMode.value = mode;
+      try {
+        const payload = {
+          action: mode,
+          timestamp: new Date().toISOString(),
+          auth: {
+            userId: currentUser.value.id,
+            pin: currentUser.value.pin
+          },
+          user: {
+            id: currentUser.value.id,
+            name: currentUser.value.name
+          },
+          template: {
+            id: currentTemplate.value.id,
+            name: currentTemplate.value.name,
+            category: currentTemplate.value.category,
+            fields: (currentTemplate.value.fields || []).map(f => ({
+              key: f.key,
+              label: f.label,
+              type: f.type,
+              options: f.options || [],
+              description: f.description || ''
+            }))
+          },
+          metadata: formData.value,
+          general_note: generalNote.value,
+          integrations: Object.fromEntries(activeIntegrations.value.map(i => [i.id, integrationOn(i.id)]))
+        };
+        const res = await fetch(config.value.n8nWebhookUrl, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const echo = await res.json().catch(() => null);
+        serverEchoData.value = echo;
+
+        // Falls KI-Modus und ein Entwurf zur Freigabe zurückgegeben wird:
+        if (mode === 'ai_assistant' && echo && (echo.ai_draft || echo.draft || echo.status === 'ai_draft')) {
+          const d = echo.ai_draft || echo.draft || {};
+          if (typeof d === 'string') {
+            aiDraft.value = {
+              title: echo.title || currentTemplate.value?.name || '',
+              metadata: { ...formData.value },
+              additional_notes: d
+            };
+          } else {
+            aiDraft.value = {
+              title: d.title || (echo.title ?? currentTemplate.value?.name ?? ''),
+              metadata: (d.metadata && typeof d.metadata === 'object') ? { ...d.metadata } : { ...formData.value },
+              additional_notes: d.additional_notes || d.notes || d.text || ''
+            };
+          }
+          editingAiField.value = null;
+        } else {
+          sent.value = true;
+          if (autoLogoutAfterSend.value) {
+            setTimeout(() => {
+              logout();
+              resetWizard();
+            }, 2500);
+          }
+        }
+      } catch (err) {
+        let msg = err.message || '';
+        if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
+          msg = 'Verbindungsfehler (Failed to fetch). Bitte prüfe in den Einstellungen (⚙️), ob n8n erreichbar und der Workflow aktiv ist.';
+        }
+        sendError.value = tr('Fehler beim Senden') + ': ' + msg;
+      } finally { isSubmitting.value = false; }
+    };
+
+    const approveAiDraft = async () => {
+      if (!currentUser.value) {
+        openLogin();
+        return;
+      }
+      if (!config.value.n8nWebhookUrl) return;
+      isSubmitting.value = true; sendError.value = '';
+      try {
+        if (aiDraft.value?.metadata) {
+          formData.value = { ...formData.value, ...aiDraft.value.metadata };
+        }
+        const payload = {
+          action: 'approve_and_create',
+          timestamp: new Date().toISOString(),
+          auth: {
+            userId: currentUser.value.id,
+            pin: currentUser.value.pin
+          },
+          user: {
+            id: currentUser.value.id,
+            name: currentUser.value.name
+          },
+          template: {
+            id: currentTemplate.value.id,
+            name: currentTemplate.value.name,
+            category: currentTemplate.value.category,
+            fields: (currentTemplate.value.fields || []).map(f => ({
+              key: f.key,
+              label: f.label,
+              type: f.type,
+              options: f.options || [],
+              description: f.description || ''
+            }))
+          },
+          metadata: aiDraft.value?.metadata || formData.value,
+          general_note: generalNote.value,
+          ai_draft: aiDraft.value,
+          integrations: Object.fromEntries(activeIntegrations.value.map(i => [i.id, integrationOn(i.id)]))
+        };
+        const res = await fetch(config.value.n8nWebhookUrl, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const echo = await res.json().catch(() => null);
+        serverEchoData.value = echo;
+        aiDraft.value = null;
+        editingAiField.value = null;
+        sent.value = true;
+        if (autoLogoutAfterSend.value) {
+          setTimeout(() => {
+            logout();
+            resetWizard();
+          }, 2500);
+        }
+      } catch (err) {
+        let msg = err.message || '';
+        if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
+          msg = 'Verbindungsfehler (Failed to fetch). Bitte prüfe in den Einstellungen (⚙️), ob n8n erreichbar und der Workflow aktiv ist.';
+        }
+        sendError.value = tr('Fehler beim Senden') + ': ' + msg;
+      } finally { isSubmitting.value = false; }
+    };
+
+    const discardAiDraft = () => {
+      aiDraft.value = null;
+      editingAiField.value = null;
+    };
+
+    return {
+      config, templates, stepLabels, step, selectedCategory, selectedTemplateId, formData, generalNote, sent, serverEchoData,
+      isSubmitting, sendError, showSettings, library, libLoading, libError, toast, toastOk,
+      categories, filteredTemplates, currentTemplate, summaryRows, aiDraftRows, missingRequired, fieldTotal,
+      canGo, goStep, pickCategory, pickTemplate, resetWizard, hasTemplate, removeTemplate,
+      loadLibrary, addFromLibrary, onFiles, openSettings, closeSettings,
+      prettyCat: (c) => prettyCat(c, categoryNames.value),
+      categoryNames, onCategorySettingChange,
+      renameModal, renameInputRef, availableCategories,
+      openRenameCategory, openRenameTemplate, closeRename, saveRename,
+      startLongPress, cancelLongPress, endLongPress, onCardClick,
+      activeSpeechField, toggleSpeech: toggleBrowserSpeech, handleSpeechAction,
+      speechMode, setSpeechMode, isRecordingAudio, isTranscribing, recordingTarget,
+      recordingSeconds, formatTimer, isRecordingNow, sendPayload,
+      editingField, editingAiField, toggleAiMulti, submitMode, aiDraft, approveAiDraft, discardAiDraft,
+      showLibraryModal, librarySearch, selectedLibraryPaths, isAddingLibrary, filteredLibrary,
+      openLibraryModal, selectAllUnsaved, addSelectedFromLibrary,
+      lang, t, tr, INTEGRATIONS, enabledIntegrations, activeIntegrations, integrationChoice, integrationOn,
+      tagDraft, onTagInput, commitTag, removeTag, setRating, toggleMulti, scanable, scanning, scanVideo, openScan, stopScan,
+      // Multi-User & Auth
+      currentUser, showLoginModal, showUserMenuModal, loginStep, loginIdentifier, loginPin, isLoggingIn, loginError,
+      isNfcListening, autoLogoutAfterSend, loginInputRef, openLogin, closeLogin, switchUser, proceedToPin, pressPinDigit, submitLogin,
+      logout, openUserMenu, startLoginQrScan, startWebNfcScan,
+      // n8n Verbindungstest
+      n8nTestStatus, isTestingN8n, testN8nConnection
+    };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>

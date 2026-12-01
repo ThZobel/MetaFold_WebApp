@@ -1,0 +1,481 @@
+{
+  "name": "MetaFold v5 - Sub: eLabFTW",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "elab-sub-trigger",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -960,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json || {};\nconst elabHost = String(input.elab_host || '').trim().replace(/\\/+$/, '');\nconst apiKey = String(input.elab_api_key || '').trim();\nconst subAction = input.sub_action || 'create_experiment';\n\nif (!elabHost || !apiKey) {\n  return {\n    json: {\n      config_ok: false,\n      integration: 'elabftw',\n      status: 'error',\n      message: 'eLabFTW Konfiguration unvollständig (elab_host oder elab_api_key fehlt für diesen Nutzer).'\n    }\n  };\n}\n\nreturn {\n  json: {\n    ...input,\n    config_ok: true,\n    sub_action: subAction,\n    elab_host: elabHost,\n    elab_api_key: apiKey\n  }\n};"
+      },
+      "id": "elab-sub-validate",
+      "name": "Validate eLabFTW Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.config_ok) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "elab-sub-config-ok",
+      "name": "Config OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -480,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.sub_action }}",
+        "rules": {
+          "rules": [
+            {
+              "value2": "create_experiment",
+              "outputKey": "create"
+            },
+            {
+              "value2": "get_templates",
+              "outputKey": "templates"
+            },
+            {
+              "value2": "get_template_details",
+              "outputKey": "details"
+            }
+          ]
+        },
+        "fallbackOutput": 0
+      },
+      "id": "elab-sub-switch",
+      "name": "eLabFTW Aktion?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.elab_host }}/api/v2/experiments?api_key={{ $json.elab_api_key }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.elab_api_key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.elab_payload }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "elab-sub-create-http",
+      "name": "POST Create eLabFTW Experiment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        20,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json || {};\nconst ctx = $('Validate eLabFTW Config').first().json || {};\nconst statusCode = Number(res.statusCode || (res.body ? 200 : 500));\n\nlet expId = res.body?.id || res.id || null;\nif (!expId && res.headers?.location) {\n  const parts = String(res.headers.location).split('/').filter(Boolean);\n  expId = parts[parts.length - 1] || null;\n}\n\nif (statusCode >= 400 || !expId) {\n  const detail = res.body?.message || res.body?.error || ('HTTP ' + statusCode);\n  return {\n    json: {\n      created_ok: false,\n      integration: 'elabftw',\n      status: 'error',\n      statusCode,\n      message: `eLabFTW Experiment konnte nicht erstellt werden (${detail}).`\n    }\n  };\n}\n\nreturn {\n  json: {\n    created_ok: true,\n    expId: String(expId),\n    elab_host: ctx.elab_host,\n    elab_api_key: ctx.elab_api_key,\n    metadata_str: ctx.elab_payload?.metadata || '{}',\n    user: ctx.user || {}\n  }\n};"
+      },
+      "id": "elab-sub-parse-create",
+      "name": "Parse Created Experiment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.created_ok) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "elab-sub-created-ok",
+      "name": "Experiment angelegt?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        480,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $json.elab_host }}/api/v2/experiments/{{ $json.expId }}?api_key={{ $json.elab_api_key }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.elab_api_key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { metadata: $json.metadata_str } }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "elab-sub-patch-http",
+      "name": "PATCH eLabFTW Extra Fields",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const patchRes = $input.first().json || {};\nconst parsed = $('Parse Created Experiment').first().json || {};\nconst expId = parsed.expId;\nconst elabHost = parsed.elab_host;\nconst user = parsed.user || {};\nconst expUrl = `${elabHost}/experiments.php?mode=view&id=${expId}`;\nconst patchStatus = Number(patchRes.statusCode || 200);\n\nreturn {\n  json: {\n    integration: 'elabftw',\n    status: 'success',\n    id: expId,\n    url: expUrl,\n    patch_status: patchStatus,\n    message: patchStatus >= 400\n      ? `✓ Experiment #${expId} in eLabFTW angelegt (Hinweis: Extra-Felder PATCH Status ${patchStatus}).`\n      : `✓ Experiment #${expId} für ${user.name || 'Benutzer'} in eLabFTW angelegt!`\n  }\n};"
+      },
+      "id": "elab-sub-format-result",
+      "name": "Format eLabFTW Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.elab_host }}/api/v2/experiments_templates?limit=100&api_key={{ $json.elab_api_key }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.elab_api_key }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "elab-sub-get-tpls-http",
+      "name": "GET eLabFTW Templates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        20,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json || {};\nconst statusCode = Number(res.statusCode || (res.body ? 200 : 500));\n\nif (statusCode >= 400 || (res.body && res.body.error) || (res.body && res.body.message && !Array.isArray(res.body))) {\n  const errMsg = res.body?.message || res.body?.error || `HTTP Status ${statusCode}`;\n  return {\n    json: {\n      status: 'error',\n      statusCode,\n      message: `eLabFTW Serverfehler (${statusCode}): ${errMsg}. Bitte eLabFTW API-Key & Host prüfen!`\n    }\n  };\n}\n\nlet rawList = [];\nif (res.body && Array.isArray(res.body)) rawList = res.body;\nelse if (Array.isArray(res)) rawList = res;\nelse if (res.body && typeof res.body === 'object' && Array.isArray(res.body.templates)) rawList = res.body.templates;\n\nconst formattedList = rawList.map(t => {\n  let meta = t.metadata;\n  if (typeof meta === 'string') {\n    try { meta = JSON.parse(meta); } catch (e) { meta = {}; }\n  }\n  return {\n    id: t.id,\n    title: t.title || t.name || `Vorlage #${t.id}`,\n    category: t.category || 'eLabFTW',\n    description: t.description || '',\n    metadata: meta || {}\n  };\n});\n\nreturn {\n  json: {\n    status: 'success',\n    statusCode,\n    count: formattedList.length,\n    templates: formattedList,\n    message: formattedList.length === 0\n      ? '0 Vorlagen in eLabFTW gefunden.'\n      : `Erfolgreich ${formattedList.length} Vorlagen aus eLabFTW geladen.`\n  }\n};"
+      },
+      "id": "elab-sub-format-tpls",
+      "name": "Format eLabFTW Templates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.elab_host }}/api/v2/experiments_templates/{{ $json.templateId }}?api_key={{ $json.elab_api_key }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.elab_api_key }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "elab-sub-get-det-http",
+      "name": "GET eLabFTW Template Details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        20,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json || {};\nconst statusCode = Number(res.statusCode || (res.body ? 200 : 500));\nif (statusCode >= 400) {\n  return {\n    json: {\n      status: 'error',\n      statusCode,\n      message: res.body?.message || res.body?.error || `HTTP Status ${statusCode}`\n    }\n  };\n}\nlet tpl = res.body || res;\nif (tpl && typeof tpl.metadata === 'string') {\n  try { tpl.metadata = JSON.parse(tpl.metadata); } catch (e) { tpl.metadata = {}; }\n}\nreturn {\n  json: {\n    status: 'success',\n    server_time: new Date().toISOString(),\n    template: tpl\n  }\n};"
+      },
+      "id": "elab-sub-format-det",
+      "name": "Format Template Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json || {};\nreturn { json: { integration: 'elabftw', status: 'error', message: j.message || 'Unbekannter eLabFTW-Fehler' } };"
+      },
+      "id": "elab-sub-return-err",
+      "name": "Return eLabFTW Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 🧪 MetaFold v5 Sub-Workflow: eLabFTW\n\nKapselt alle eLabFTW API v2 Aufrufe:\n- `create_experiment` (POST Experiment + PATCH Extra Fields)\n- `get_templates` (Vorlagenkatalog)\n- `get_template_details` (Vorlagendetails)\n\nKein öffentlicher Webhook — Aufruf ausschließlich über den Main Orchestrator.",
+        "height": 220,
+        "width": 460,
+        "color": 3
+      },
+      "id": "elab-sub-note",
+      "name": "Sticky Note - eLabFTW Sub",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -960,
+        40
+      ]
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Validate eLabFTW Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate eLabFTW Config": {
+      "main": [
+        [
+          {
+            "node": "Config OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config OK?": {
+      "main": [
+        [
+          {
+            "node": "eLabFTW Aktion?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return eLabFTW Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "eLabFTW Aktion?": {
+      "main": [
+        [
+          {
+            "node": "POST Create eLabFTW Experiment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "GET eLabFTW Templates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "GET eLabFTW Template Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Create eLabFTW Experiment": {
+      "main": [
+        [
+          {
+            "node": "Parse Created Experiment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Created Experiment": {
+      "main": [
+        [
+          {
+            "node": "Experiment angelegt?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Experiment angelegt?": {
+      "main": [
+        [
+          {
+            "node": "PATCH eLabFTW Extra Fields",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return eLabFTW Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PATCH eLabFTW Extra Fields": {
+      "main": [
+        [
+          {
+            "node": "Format eLabFTW Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET eLabFTW Templates": {
+      "main": [
+        [
+          {
+            "node": "Format eLabFTW Templates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET eLabFTW Template Details": {
+      "main": [
+        [
+          {
+            "node": "Format Template Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

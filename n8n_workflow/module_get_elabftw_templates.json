@@ -1,0 +1,125 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($json.elab_host || 'https://elab.uni-muenster.de').replace(/\\/+$/, '') }}/api/v2/experiments_templates",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.elab_api_key }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "elab-get-templates-http",
+      "name": "HTTP Request - Get eLabFTW Templates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -200,
+        1500
+      ],
+      "notesInFlow": true,
+      "notes": "Ruft /api/v2/experiments_templates mit dem User-API-Key ab"
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json;\nconst statusCode = res.statusCode || (res.body ? 200 : 500);\n\n// 1. Fehlerüberprüfung: Hat eLabFTW einen Fehlercode zurückgegeben?\nif (statusCode >= 400 || (res.body && res.body.error) || (res.body && res.body.message && !Array.isArray(res.body))) {\n  const errMsg = res.body?.message || res.body?.error || `HTTP Status ${statusCode}`;\n  return {\n    json: {\n      status: 'error',\n      statusCode: statusCode,\n      message: `eLabFTW Serverfehler (${statusCode}): ${errMsg}. Bitte eLabFTW API-Key & Host prüfen!`\n    }\n  };\n}\n\n// 2. Antwortliste extrahieren\nlet rawList = [];\nif (res.body && Array.isArray(res.body)) {\n  rawList = res.body;\n} else if (Array.isArray(res)) {\n  rawList = res;\n} else if (res.body && typeof res.body === 'object' && Array.isArray(res.body.templates)) {\n  rawList = res.body.templates;\n}\n\n// 3. Vorlagen sauber formatieren\nconst formattedList = rawList.map(t => {\n  let meta = t.metadata;\n  if (typeof meta === 'string') {\n    try { meta = JSON.parse(meta); } catch (e) { meta = {}; }\n  }\n  return {\n    id: t.id,\n    title: t.title || t.name || `Vorlage #${t.id}`,\n    category: t.category || 'eLabFTW',\n    description: t.description || '',\n    metadata: meta || {}\n  };\n});\n\n// KEIN Demodaten-Fallback mehr: Klare, ehrliche Rückmeldung!\nreturn {\n  json: {\n    status: 'success',\n    statusCode: statusCode,\n    count: formattedList.length,\n    templates: formattedList,\n    message: formattedList.length === 0\n      ? '0 Vorlagen in eLabFTW gefunden. Bitte prüfe, ob dein Account bzw. Team unter „Experimente > Vorlagen“ Vorlagen besitzt.'\n      : `Erfolgreich ${formattedList.length} Vorlagen aus eLabFTW geladen.`\n  }\n};"
+      },
+      "id": "elab-format-templates-code",
+      "name": "Format eLabFTW Templates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        40,
+        1500
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "Access-Control-Allow-Headers",
+                "value": "Content-Type, Authorization, X-Requested-With, Accept"
+              },
+              {
+                "name": "Access-Control-Allow-Methods",
+                "value": "POST, GET, OPTIONS"
+              }
+            ]
+          }
+        }
+      },
+      "id": "elab-respond-templates",
+      "name": "Respond eLabFTW Templates",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        280,
+        1500
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 🧪 Modul: get_elabftw_templates\n\n**Eingang:** `action === 'get_elabftw_templates'`\n\n1. Ruft eLabFTW `GET /api/v2/experiments_templates?limit=100` mit dem API-Key des Nutzers ab.\n2. Formatiert die Vorlagen und parst `metadata.extra_fields`.\n3. Sendet `{ status: 'success', templates: [...] }` direkt an die MetaFold WebApp zurück.",
+        "height": 220,
+        "width": 460,
+        "color": 6
+      },
+      "id": "sticky-get-elabftw-templates",
+      "name": "Sticky Note - Modul get_elabftw_templates",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -200,
+        1240
+      ]
+    }
+  ],
+  "connections": {
+    "HTTP Request - Get eLabFTW Templates": {
+      "main": [
+        [
+          {
+            "node": "Format eLabFTW Templates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format eLabFTW Templates": {
+      "main": [
+        [
+          {
+            "node": "Respond eLabFTW Templates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

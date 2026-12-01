@@ -1,0 +1,437 @@
+{
+  "name": "MetaFold v5 - Sub: OMERO (Direct)",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "omero-sub-trigger",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1200,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json || {};\nconst omeroHost = String(input.omero_host || '').trim().replace(/\\/+$/, '');\nconst username = String(input.omero_username || '').trim();\nconst password = String(input.omero_password || '');\n\nif (!omeroHost) {\n  return {\n    json: {\n      config_ok: false,\n      integration: 'omero',\n      status: 'error',\n      message: 'OMERO Host ist nicht konfiguriert.'\n    }\n  };\n}\nif (!username || !password) {\n  return {\n    json: {\n      config_ok: false,\n      integration: 'omero',\n      status: 'error',\n      message: 'OMERO Zugangsdaten fehlen. Bitte in der PWA (Session-Login) eingeben oder serverseitig hinterlegen.'\n    }\n  };\n}\n\nreturn {\n  json: {\n    config_ok: true,\n    omero_host: omeroHost,\n    omero_username: username,\n    omero_password: password,\n    omero_server_id: Number(input.omero_server_id || 1),\n    omero_group_id: input.omero_group_id || null,\n    omero_project_id: input.omero_project_id || null,\n    title: input.title || 'MetaFold Dataset',\n    additional_notes: input.additional_notes || '',\n    user: input.user || { id: 'terminal', name: 'Unknown' },\n    template: input.template || {},\n    metadata: input.metadata || {},\n    metafold_desktop: input.metafold_desktop || {},\n    cross_links: input.cross_links || {}\n  }\n};"
+      },
+      "id": "omero-sub-validate",
+      "name": "Validate OMERO Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.config_ok) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "omero-sub-config-ok",
+      "name": "OMERO Config OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -720,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.omero_host }}/api/v0/token/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "omero-sub-get-token",
+      "name": "OMERO: Get CSRF Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -480,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json || {};\nconst ctx = $('Validate OMERO Input').first().json || {};\nconst statusCode = Number(res.statusCode || 500);\nconst csrfToken = res.body?.data || '';\n\nfunction parseSetCookies(rawHeaders, cookieMap) {\n  const sc = rawHeaders?.['set-cookie'] || rawHeaders?.['Set-Cookie'];\n  const list = Array.isArray(sc) ? sc : (sc ? [sc] : []);\n  for (const entry of list) {\n    const firstPart = String(entry).split(';')[0];\n    const eqIdx = firstPart.indexOf('=');\n    if (eqIdx > 0) {\n      const k = firstPart.slice(0, eqIdx).trim();\n      const v = firstPart.slice(eqIdx + 1).trim();\n      if (k) cookieMap[k] = v;\n    }\n  }\n  return cookieMap;\n}\n\nconst cookieMap = parseSetCookies(res.headers || {}, {});\nif (csrfToken && !cookieMap.csrftoken) {\n  cookieMap.csrftoken = csrfToken;\n}\nconst cookieHeader = Object.entries(cookieMap).map(([k, v]) => `${k}=${v}`).join('; ');\n\nif (statusCode >= 400 || !csrfToken) {\n  return {\n    json: {\n      token_ok: false,\n      integration: 'omero',\n      status: 'error',\n      message: `OMERO CSRF-Token konnte nicht abgerufen werden (HTTP ${statusCode}). Ist ${ctx.omero_host} erreichbar?`\n    }\n  };\n}\n\nreturn {\n  json: {\n    token_ok: true,\n    omero_host: ctx.omero_host,\n    csrf_token: csrfToken,\n    cookie_map: cookieMap,\n    cookie_header: cookieHeader,\n    login_payload: {\n      server: ctx.omero_server_id || 1,\n      username: ctx.omero_username,\n      password: ctx.omero_password,\n      csrfmiddlewaretoken: csrfToken\n    }\n  }\n};"
+      },
+      "id": "omero-sub-parse-token",
+      "name": "Parse CSRF Token & Cookie",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.token_ok) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "omero-sub-token-ok",
+      "name": "CSRF Token OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        0,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.omero_host }}/api/v0/login/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "X-CSRFToken",
+              "value": "={{ $json.csrf_token }}"
+            },
+            {
+              "name": "Cookie",
+              "value": "={{ $json.cookie_header }}"
+            },
+            {
+              "name": "Referer",
+              "value": "={{ $json.omero_host }}/webclient/login/"
+            },
+            {
+              "name": "Origin",
+              "value": "={{ $json.omero_host }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.login_payload }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "omero-sub-login",
+      "name": "OMERO: Login (JSON API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json || {};\nconst tokenStep = $('Parse CSRF Token & Cookie').first().json || {};\nconst orig = $('Validate OMERO Input').first().json || {};\nconst statusCode = Number(res.statusCode || 500);\nconst body = res.body || {};\n\nif (statusCode >= 400 || body.success === false) {\n  const errDetail = body.message || body.error || `HTTP ${statusCode}`;\n  return {\n    json: {\n      login_ok: false,\n      integration: 'omero',\n      status: 'error',\n      message: `OMERO Login fehlgeschlagen für „${orig.omero_username}“: ${errDetail}`\n    }\n  };\n}\n\nconst cookieMap = { ...(tokenStep.cookie_map || {}) };\nconst sc = res.headers?.['set-cookie'] || res.headers?.['Set-Cookie'];\nconst list = Array.isArray(sc) ? sc : (sc ? [sc] : []);\nfor (const entry of list) {\n  const firstPart = String(entry).split(';')[0];\n  const eqIdx = firstPart.indexOf('=');\n  if (eqIdx > 0) {\n    const k = firstPart.slice(0, eqIdx).trim();\n    const v = firstPart.slice(eqIdx + 1).trim();\n    if (k) cookieMap[k] = v;\n  }\n}\n\nif (!cookieMap.sessionid) {\n  return {\n    json: {\n      login_ok: false,\n      integration: 'omero',\n      status: 'error',\n      message: 'OMERO Login lieferte kein Session-Cookie (sessionid). Bitte Zugangsdaten & OMERO Server prüfen.'\n    }\n  };\n}\n\n// Django may rotate csrftoken upon login!\nconst csrfToken = cookieMap.csrftoken || tokenStep.csrf_token;\nconst cookieHeader = Object.entries(cookieMap).map(([k, v]) => `${k}=${v}`).join('; ');\n\nconst eventContext = body.eventContext || {};\nconst groupId = orig.omero_group_id || eventContext.groupId || null;\nconst groupName = eventContext.groupName || '';\nconst userId = eventContext.userId || null;\n\n// Build concise dataset description (matching MetaFold Desktop style)\nconst descLines = [\n  `MetaFold Experiment: ${orig.title}`,\n  `Created: ${new Date().toISOString()}`,\n  `Recorded by: ${orig.user?.name || orig.omero_username} (ID: ${orig.user?.id || orig.omero_username})`,\n  orig.template?.name ? `Template: ${orig.template.name}` : null,\n  orig.cross_links?.elabftw_url ? `eLabFTW: ${orig.cross_links.elabftw_url}` : null,\n  orig.additional_notes ? `\\nNotes:\\n${String(orig.additional_notes).slice(0, 1500)}` : null,\n  '\\nCreated with: MetaFold Mobile Terminal v5 (NFDI4BioImage)'\n].filter(Boolean).join('\\n');\n\nconst saveUrl = groupId\n  ? `${orig.omero_host}/api/v0/m/save/?group=${groupId}`\n  : `${orig.omero_host}/api/v0/save/`;\n\n// SECURITY: Never pass omero_password forward past login!\nreturn {\n  json: {\n    login_ok: true,\n    omero_host: orig.omero_host,\n    omero_username: orig.omero_username,\n    csrf_token: csrfToken,\n    cookie_header: cookieHeader,\n    group_id: groupId,\n    group_name: groupName,\n    user_id: userId,\n    project_id: orig.omero_project_id || null,\n    save_url: saveUrl,\n    dataset_payload: {\n      Name: orig.title,\n      Description: descLines,\n      '@type': 'http://www.openmicroscopy.org/Schemas/OME/2016-06#Dataset'\n    }\n  }\n};"
+      },
+      "id": "omero-sub-parse-login",
+      "name": "Parse Login Session & Build Dataset",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.login_ok) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "omero-sub-login-ok",
+      "name": "OMERO Login OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        720,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.save_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "X-CSRFToken",
+              "value": "={{ $json.csrf_token }}"
+            },
+            {
+              "name": "Cookie",
+              "value": "={{ $json.cookie_header }}"
+            },
+            {
+              "name": "Referer",
+              "value": "={{ $json.omero_host }}/webclient/"
+            },
+            {
+              "name": "Origin",
+              "value": "={{ $json.omero_host }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.dataset_payload }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "omero-sub-create-ds",
+      "name": "OMERO: Create Dataset",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const createRes = $input.first().json || {};\nconst sess = $('Parse Login Session & Build Dataset').first().json || {};\nconst orig = $('Validate OMERO Input').first().json || {};\nconst statusCode = Number(createRes.statusCode || 500);\n\nconst datasetData = createRes.body?.data || createRes.body || {};\nconst datasetId = datasetData['@id'] || datasetData.id || null;\n\nif (statusCode >= 400 || !datasetId) {\n  const errDetail = createRes.body?.message || createRes.body?.error || `HTTP ${statusCode}`;\n  return {\n    json: {\n      integration: 'omero',\n      status: 'error',\n      message: `OMERO Dataset konnte nicht erstellt werden: ${errDetail}`\n    }\n  };\n}\n\nconst omeroHost = sess.omero_host;\nconst commonHeaders = {\n  'Cookie': sess.cookie_header,\n  'X-CSRFToken': sess.csrf_token,\n  'X-Requested-With': 'XMLHttpRequest',\n  'Referer': `${omeroHost}/webclient/`,\n  'Origin': omeroHost,\n  'Accept': 'application/json, text/javascript, */*; q=0.01'\n};\n\n// 1. Optional: Link dataset to default project if configured\nlet linkedToProject = false;\nlet projectLinkError = null;\nif (sess.project_id && sess.project_id !== 'none') {\n  try {\n    const linkBody = {\n      project: {\n        [String(sess.project_id)]: {\n          dataset: [Number(datasetId)]\n        }\n      }\n    };\n    const linkRes = await this.helpers.httpRequest({\n      method: 'POST',\n      url: `${omeroHost}/webclient/api/links/`,\n      headers: {\n        ...commonHeaders,\n        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'\n      },\n      body: JSON.stringify(linkBody),\n      returnFullResponse: true,\n      ignoreHttpStatusErrors: true\n    });\n    linkedToProject = Number(linkRes.statusCode || 500) < 400;\n    if (!linkedToProject) projectLinkError = `HTTP ${linkRes.statusCode}`;\n  } catch (e) {\n    projectLinkError = e.message;\n  }\n}\n\n// 2. Build MetaFold Desktop-compatible Map Annotation batches (System + Flat + Groups)\nconst formatVal = (val, type) => {\n  if (val === undefined || val === null) return '';\n  if (type === 'checkbox' || typeof val === 'boolean') {\n    return (val === true || val === 'true' || val === 'on') ? 'Yes' : 'No';\n  }\n  if (Array.isArray(val)) return val.map(v => (v && typeof v === 'object') ? (v.name || v.id || JSON.stringify(v)) : String(v)).filter(Boolean).join(', ');\n  if (type === 'date' && val) {\n    const d = new Date(val);\n    if (!isNaN(d.getTime())) return d.toISOString().split('T')[0];\n  }\n  return String(val);\n};\n\nconst batches = [];\n\n// Batch A: System Metadata by MetaFold (incl. Cross-Links)\nconst systemPairs = [\n  ['MetaFold Export Timestamp', new Date().toISOString()],\n  ['Created By User', `${orig.user?.name || sess.omero_username} (${orig.user?.id || sess.omero_username})`],\n  ['Template Used', orig.template?.name || 'MetaFold Template'],\n  ['MetaFold Source', 'MetaFold Mobile Terminal v5']\n];\nif (sess.group_name) systemPairs.push(['Created By Group', sess.group_name]);\nif (orig.cross_links?.elabftw_url) systemPairs.push(['elabFTW Link', orig.cross_links.elabftw_url]);\nbatches.push({ ns: 'System Metadata by MetaFold', pairs: systemPairs });\n\n// Batch B & C: Flat & Grouped Metadata (preserving fieldOrder)\nconst expMeta = orig.metafold_desktop?.experiment_metadata || {};\nconst reserved = new Set([\n  'schemaVersion', 'schemaType', 'template', 'templateInfo', 'provenance',\n  'projectName', 'metafold_project_id', 'metafold_integration', 'integrations',\n  'created_at', 'updated_at', 'previous_names', '_metafold'\n]);\n\nconst flatPairs = [];\nconst groupedBatches = [];\n\nif (Object.keys(expMeta).length > 0) {\n  for (const [key, val] of Object.entries(expMeta)) {\n    if (reserved.has(key) || key.startsWith('System.') || key.startsWith('_')) continue;\n    if (!val || typeof val !== 'object') continue;\n\n    // Group object (no own .type and no own .value)\n    if (val.type === undefined && val.value === undefined) {\n      const gPairs = [];\n      for (const [subKey, subField] of Object.entries(val)) {\n        if (!subField || typeof subField !== 'object' || subField.type === 'group') continue;\n        const sv = formatVal(subField.value, subField.type);\n        if (sv !== '' || subField.type === 'checkbox') {\n          gPairs.push([subField.label || subKey, sv]);\n        }\n      }\n      if (gPairs.length > 0) {\n        groupedBatches.push({ ns: key, pairs: gPairs });\n      }\n    } else if (val.type !== 'group') {\n      const sv = formatVal(val.value, val.type);\n      if (sv !== '' || val.type === 'checkbox') {\n        flatPairs.push([val.label || key, sv]);\n      }\n    }\n  }\n} else {\n  // Fallback: flat metadata directly\n  const fMap = new Map((orig.template?.fields || []).map(f => [f.key, f]));\n  for (const [key, rawVal] of Object.entries(orig.metadata || {})) {\n    const fDef = fMap.get(key);\n    if (fDef?.type === 'group') continue;\n    const sv = formatVal(rawVal, fDef?.type);\n    if (sv !== '') flatPairs.push([fDef?.label || key, sv]);\n  }\n}\n\nif (orig.additional_notes && String(orig.additional_notes).trim()) {\n  flatPairs.push(['Additional Notes', String(orig.additional_notes).trim().slice(0, 2000)]);\n}\n\nif (flatPairs.length > 0) {\n  batches.push({ ns: 'MetaFold Annotation', pairs: flatPairs });\n}\nfor (const gb of groupedBatches) {\n  batches.push(gb);\n}\n\n// 3. Upload each Map Annotation batch to /webclient/annotate_map/\nlet totalPairs = 0;\nconst annotationIds = [];\nconst annotationErrors = [];\n\nfor (const batch of batches) {\n  if (!batch.pairs.length) continue;\n  const encodedBody = [\n    'parents=true',\n    `dataset=${encodeURIComponent(String(datasetId))}`,\n    `mapAnnotation=${encodeURIComponent(JSON.stringify(batch.pairs))}`,\n    `ns=${encodeURIComponent(batch.ns)}`\n  ].join('&');\n\n  try {\n    const annRes = await this.helpers.httpRequest({\n      method: 'POST',\n      url: `${omeroHost}/webclient/annotate_map/`,\n      headers: {\n        ...commonHeaders,\n        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'\n      },\n      body: encodedBody,\n      returnFullResponse: true,\n      ignoreHttpStatusErrors: true\n    });\n    const annCode = Number(annRes.statusCode || 500);\n    if (annCode < 400) {\n      totalPairs += batch.pairs.length;\n      const annId = annRes.body?.annId?.[0] || annRes.body?.annId || 'ok';\n      annotationIds.push({ ns: batch.ns, id: annId, count: batch.pairs.length });\n    } else {\n      annotationErrors.push(`${batch.ns}: HTTP ${annCode}`);\n    }\n  } catch (e) {\n    annotationErrors.push(`${batch.ns}: ${e.message}`);\n  }\n}\n\nconst omeroUrl = `${omeroHost}/webclient/?show=dataset-${datasetId}`;\n\nreturn {\n  json: {\n    integration: 'omero',\n    status: 'success',\n    dataset_id: datasetId,\n    dataset_name: datasetData.Name || orig.title,\n    url: omeroUrl,\n    group_id: sess.group_id,\n    group_name: sess.group_name,\n    project_id: sess.project_id,\n    linked_to_project: linkedToProject,\n    map_annotations_count: totalPairs,\n    namespaces_created: annotationIds.map(a => a.ns),\n    warnings: [...(projectLinkError ? [`Project-Link: ${projectLinkError}`] : []), ...annotationErrors],\n    message: `✓ OMERO Dataset #${datasetId} mit ${totalPairs} Map-Annotationen angelegt!`\n  }\n};"
+      },
+      "id": "omero-sub-annotate",
+      "name": "OMERO: Map Annotations & Finalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        80
+      ],
+      "notesInFlow": true,
+      "notes": "Verknüpft optional Projekt & schreibt Map Annotations (System + Flat + Gruppen-Namespaces)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json || {};\nreturn { json: { integration: 'omero', status: 'error', message: j.message || 'Unbekannter OMERO-Fehler' } };"
+      },
+      "id": "omero-sub-return-err",
+      "name": "Return OMERO Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 🔬 MetaFold v5 Sub-Workflow: OMERO (ohne Proxy!)\n\nDirekte serverseitige HTTPS-Anbindung an OMERO.web:\n1. `GET /api/v0/token/` → CSRF-Token & Cookie\n2. `POST /api/v0/login/` → Session-Cookie (`sessionid`) & Default-Gruppe\n3. `POST /api/v0/m/save/?group=...` → Neues Dataset\n4. `POST /webclient/annotate_map/` → Key-Value Map Annotations inkl. Gruppen-Namespaces & eLabFTW Cross-Link\n\nUnterstützt sowohl in `USERS_DB` hinterlegte als auch temporäre Session-Zugangsdaten aus der PWA.",
+        "height": 250,
+        "width": 540,
+        "color": 5
+      },
+      "id": "omero-sub-note",
+      "name": "Sticky Note - OMERO Sub",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1200,
+        -10
+      ]
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Validate OMERO Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate OMERO Input": {
+      "main": [
+        [
+          {
+            "node": "OMERO Config OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OMERO Config OK?": {
+      "main": [
+        [
+          {
+            "node": "OMERO: Get CSRF Token",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return OMERO Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OMERO: Get CSRF Token": {
+      "main": [
+        [
+          {
+            "node": "Parse CSRF Token & Cookie",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse CSRF Token & Cookie": {
+      "main": [
+        [
+          {
+            "node": "CSRF Token OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CSRF Token OK?": {
+      "main": [
+        [
+          {
+            "node": "OMERO: Login (JSON API)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return OMERO Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OMERO: Login (JSON API)": {
+      "main": [
+        [
+          {
+            "node": "Parse Login Session & Build Dataset",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Login Session & Build Dataset": {
+      "main": [
+        [
+          {
+            "node": "OMERO Login OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OMERO Login OK?": {
+      "main": [
+        [
+          {
+            "node": "OMERO: Create Dataset",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return OMERO Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OMERO: Create Dataset": {
+      "main": [
+        [
+          {
+            "node": "OMERO: Map Annotations & Finalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

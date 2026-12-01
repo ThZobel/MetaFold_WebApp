@@ -1,0 +1,880 @@
+{
+  "name": "MetaFold v5 - Main Orchestrator",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "metafold-v5",
+        "responseMode": "responseNode",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "Access-Control-Allow-Headers",
+                "value": "Content-Type, Authorization, X-Requested-With, Accept"
+              },
+              {
+                "name": "Access-Control-Allow-Methods",
+                "value": "POST, GET, OPTIONS"
+              }
+            ]
+          }
+        }
+      },
+      "id": "v5-webhook-in",
+      "name": "Webhook In (MetaFold v5)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1760,
+        400
+      ],
+      "webhookId": "metafold-v5"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawInput = $input.first().json;\nlet rawBody = rawInput.body !== undefined ? rawInput.body : rawInput;\nlet body = {};\nif (typeof rawBody === 'string') {\n  try { body = JSON.parse(rawBody); } catch (e) { body = {}; }\n} else if (typeof rawBody === 'object' && rawBody !== null) {\n  body = rawBody;\n}\nconst action = body.action || 'direct';\n\n// =========================================================================\n// ⚙️ SERVER-CAPABILITIES (Welche Module bietet dieser n8n-Server an?)\n// Die MetaFold PWA v5 fragt diese Liste über \"discover_capabilities\" ab!\n// =========================================================================\nconst SERVER_NAME = 'MetaFold v5 n8n Hub';\nconst SERVER_MODULES = ['elabftw', 'omero', 'local_storage', 'llm'];\n\n// 0a. Ping / Verbindungstest\nif (action === 'ping' || action === 'test') {\n  return {\n    json: {\n      is_fast_response: true,\n      status: 'success',\n      server_name: SERVER_NAME,\n      version: '5.0',\n      capabilities: SERVER_MODULES,\n      message: '✓ Verbindung zu MetaFold v5 n8n Hub erfolgreich! Webhook ist aktiv.'\n    }\n  };\n}\n\n// 0b. Capability Discovery für PWA v5\nif (action === 'discover_capabilities') {\n  return {\n    json: {\n      is_fast_response: true,\n      status: 'success',\n      server_name: SERVER_NAME,\n      version: '5.0',\n      modules: SERVER_MODULES,\n      capabilities: SERVER_MODULES\n    }\n  };\n}\n\n// =========================================================================\n// 👥 BENUTZER-TABELLE (USERS_DB)\n// Hier können Benutzer, NFC/QR-IDs, PINs, eLabFTW, OMERO & Mount-Pfade\n// pro Nutzer zentral gepflegt werden.\n// Hinweis OMERO: Wenn omero_password leer ('') ist, fragt die PWA v5 das\n// Passwort temporär im Arbeitsspeicher ab (wird nach Logoff gelöscht!).\n// =========================================================================\nconst USERS_DB = [\n  {\n    id: 'tzobel',\n    name: 'Dr. Thomas Zobel',\n    badge_id: 'USER001',\n    pin: '1234',\n    // eLabFTW\n    elab_host: 'https://elab.uni-muenster.de',\n    elab_api_key: '<DEIN_ELABFTW_API_KEY>',\n    // OMERO (omero_password optional leer lassen -> PWA Session-Prompt!)\n    omero_host: 'https://omero-imaging.uni-muenster.de',\n    omero_username: 'tzobel',\n    omero_password: '',\n    omero_default_group_id: null,\n    omero_default_project_id: null,\n    // Local Storage (relativer Pfad ab METAFOLD_MOUNT_ROOT)\n    local_mount_default_path: 'AG_Zobel/Thomas',\n    local_mount_allowed_prefix: 'AG_Zobel',\n    // uniGPT / LLM (hier eintragen ODER global im Knoten 'uniGPT LLM Draft Request')\n    unigpt_api_key: ''\n  },\n  {\n    id: 'mmustermann',\n    name: 'Max Mustermann',\n    badge_id: 'USER002',\n    pin: '0000',\n    elab_host: 'https://elab.uni-muenster.de',\n    elab_api_key: '<MAX_ELABFTW_API_KEY>',\n    omero_host: 'https://omero-imaging.uni-muenster.de',\n    omero_username: 'mmustermann',\n    omero_password: '',\n    omero_default_group_id: null,\n    omero_default_project_id: null,\n    local_mount_default_path: 'AG_Zobel/Max',\n    local_mount_allowed_prefix: 'AG_Zobel/Max',\n    unigpt_api_key: ''\n  }\n];\n\nfunction findUserByBadge(badgeQuery) {\n  if (!badgeQuery) return null;\n  const q = String(badgeQuery).trim().toLowerCase();\n  return USERS_DB.find(u => u.badge_id && u.badge_id.toLowerCase() === q) || null;\n}\n\nfunction findUserByAuth(authObj, bodyObj) {\n  const auth = authObj || {};\n  const authId = auth.userId || bodyObj?.userId;\n  const authBadge = auth.badge_id;\n  return USERS_DB.find(u =>\n    (authBadge && u.badge_id && u.badge_id.toLowerCase() === String(authBadge).toLowerCase()) ||\n    (authId && u.id.toLowerCase() === String(authId).toLowerCase())\n  ) || null;\n}\n\nfunction getSafeUserInfo(u) {\n  return {\n    id: u.id,\n    name: u.name,\n    badge_id: u.badge_id,\n    omero_host: u.omero_host || '',\n    omero_username: u.omero_username || u.id,\n    omero_credentials_stored: Boolean(u.omero_username && u.omero_password),\n    default_local_path: u.local_mount_default_path || '',\n    has_elabftw: Boolean(u.elab_api_key && !String(u.elab_api_key).startsWith('<'))\n  };\n}\n\n// 1. FALL: Login (NFC / QR + PIN)\nif (action === 'login') {\n  const badgeId = body.identifier || body.badge_id || '';\n  const pin = String(body.pin || '').trim();\n  const user = findUserByBadge(badgeId);\n\n  if (!user) {\n    return {\n      json: {\n        is_fast_response: true,\n        status: 'error',\n        authenticated: false,\n        message: `NFC/QR-Ausweis „${badgeId}“ nicht registriert. Bitte physischen NFC-Chip oder QR-Code scannen.`\n      }\n    };\n  }\n  if (user.pin !== pin) {\n    return {\n      json: {\n        is_fast_response: true,\n        status: 'error',\n        authenticated: false,\n        message: 'Falsche PIN. Bitte erneut versuchen.'\n      }\n    };\n  }\n\n  return {\n    json: {\n      is_fast_response: true,\n      status: 'success',\n      authenticated: true,\n      server_name: SERVER_NAME,\n      capabilities: SERVER_MODULES,\n      message: `Willkommen, ${user.name}! Authentifizierung erfolgreich.`,\n      user: getSafeUserInfo(user)\n    }\n  };\n}\n\n// 2. FALL: eLabFTW Vorlagen abrufen (delegiert an Sub-Workflow eLabFTW!)\nif (action === 'get_elabftw_templates' || action === 'get_elabftw_template_details') {\n  const activeUser = findUserByAuth(body.auth, body) || USERS_DB[0];\n  return {\n    json: {\n      is_fast_response: false,\n      is_template_request: true,\n      sub_action: action === 'get_elabftw_templates' ? 'get_templates' : 'get_template_details',\n      templateId: body.templateId || null,\n      elab_api_key: activeUser.elab_api_key || '',\n      elab_host: activeUser.elab_host || 'https://elab.uni-muenster.de',\n      user: getSafeUserInfo(activeUser)\n    }\n  };\n}\n\n// 3. FALL: Reguläre Aktion (direct, ai_assistant, approve_and_create)\nconst auth = body.auth || {};\nconst authPin = String(auth.pin || '').trim();\nconst user = findUserByAuth(auth, body);\n\nif (!user || user.pin !== authPin) {\n  return {\n    json: {\n      is_fast_response: true,\n      is_auth_error: true,\n      status: 'error',\n      authenticated: false,\n      message: 'Authentifizierung fehlgeschlagen: Bitte per NFC/QR-Ausweis am Terminal anmelden.'\n    }\n  };\n}\n\n// Runtime OMERO Credentials (PWA Session RAM hat Vorrang, falls gesendet; sonst Server-DB)\nconst runtimeOmero = body.omero || {};\nconst effectiveOmeroUsername = (runtimeOmero.username && String(runtimeOmero.username).trim()) || user.omero_username || user.id;\nconst effectiveOmeroPassword = (runtimeOmero.password && String(runtimeOmero.password).length > 0) ? String(runtimeOmero.password) : (user.omero_password || '');\n\nreturn {\n  json: {\n    is_fast_response: false,\n    is_template_request: false,\n    ...body,\n    server_modules: SERVER_MODULES,\n    user: {\n      ...getSafeUserInfo(user),\n      local_mount_default_path: user.local_mount_default_path || '',\n      local_mount_allowed_prefix: user.local_mount_allowed_prefix || ''\n    },\n    elab_api_key: user.elab_api_key || '',\n    elab_host: user.elab_host || 'https://elab.uni-muenster.de',\n    omero_host: user.omero_host || '',\n    omero_username: effectiveOmeroUsername,\n    omero_password: effectiveOmeroPassword,\n    omero_group_id: runtimeOmero.group_id || user.omero_default_group_id || null,\n    omero_project_id: runtimeOmero.project_id || user.omero_default_project_id || null,\n    unigpt_api_key: user.unigpt_api_key || ''\n  }\n};"
+      },
+      "id": "v5-auth-lookup",
+      "name": "User Auth & Lookup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1520,
+        400
+      ],
+      "notesInFlow": true,
+      "notes": "👥 USERS_DB (eLabFTW, OMERO, Local Mount) + SERVER_MODULES Capability Discovery"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.is_fast_response) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "v5-is-fast-resp",
+      "name": "Ping / Login / Capabilities / Auth-Fehler?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -1280,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "Access-Control-Allow-Headers",
+                "value": "Content-Type, Authorization, X-Requested-With, Accept"
+              },
+              {
+                "name": "Access-Control-Allow-Methods",
+                "value": "POST, GET, OPTIONS"
+              }
+            ]
+          }
+        }
+      },
+      "id": "v5-respond-fast",
+      "name": "Respond Fast (Auth / Capabilities)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -1020,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.is_template_request) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "v5-is-tpl-req",
+      "name": "eLabFTW Vorlagen-Anfrage?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -1020,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list",
+          "cachedResultName": "MetaFold v5 - Sub: eLabFTW"
+        },
+        "options": {}
+      },
+      "id": "v5-sub-elab-tpl",
+      "name": "Sub: eLabFTW (Vorlagen)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        -760,
+        260
+      ],
+      "onError": "continueRegularOutput",
+      "notesInFlow": true,
+      "notes": "⚙️ Nach Import: Sub-Workflow \"MetaFold v5 - Sub: eLabFTW\" auswählen"
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "Access-Control-Allow-Headers",
+                "value": "Content-Type, Authorization, X-Requested-With, Accept"
+              },
+              {
+                "name": "Access-Control-Allow-Methods",
+                "value": "POST, GET, OPTIONS"
+              }
+            ]
+          }
+        }
+      },
+      "id": "v5-respond-tpl",
+      "name": "Respond eLabFTW Templates",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -500,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "v5-ai-agent",
+              "name": "use_preconfigured_agent",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "v5-ai-model",
+              "name": "model_or_agent_name",
+              "value": "Qwen3.8-27B",
+              "type": "string"
+            },
+            {
+              "id": "v5-ai-temp",
+              "name": "temperature",
+              "value": 0.3,
+              "type": "number"
+            },
+            {
+              "id": "v5-ai-prompt",
+              "name": "system_prompt",
+              "value": "Du bist ein erfahrener wissenschaftlicher Labor- und Datenkurator für das MetaFold Metadaten-System im Bereich der biologischen und medizinischen Forschung (Grundlagenforschung, Modellorganismen, Zellkulturen, Mikroskopie, Molekularbiologie). Deine Aufgabe ist es, aus den bereitgestellten Eingabedaten (\"current_metadata\", \"field_types_reference\", \"current_title\") und der gesprochenen Sprachnotiz (\"voice_note\") einen professionell aufbereiteten, konsistenten und wissenschaftlich sauberen JSON-Datensatz zu erstellen. REGELN: 1. STRIKTES ANTWORTFORMAT (CRITICAL): Antworte AUSSCHLIESSLICH mit einem validen JSON-Objekt. KEIN Markdown, KEINE Backticks (kein ```json), KEIN Text vor oder nach dem JSON. Das JSON-Objekt MUSS exakt folgende Struktur haben: { \"title\": \"\", \"metadata\": { ... }, \"additional_notes\": \"\" } 2. DATEN-HIERARCHIE & KONTEXT-PRÜFUNG: Voice Note hat Vorrang: Wenn die Sprachnotiz einem bestehenden Wert in \"current_metadata\" inhaltlich widerspricht, überschreibe den alten Wert. Fehlt eine Information in der Notiz, behalte den bestehenden Wert bei. Kontext-Abgleich: Prüfe vor dem Überschreiben genau, ob logisch derselbe Parameter gemeint ist. Beispiel: Enthält \"current_metadata\" den Wert \"temperature\": \"37°C\" (Inkubator) und die Notiz sagt \"Raumtemperatur 22 Grad\", darf der bestehende Wert NICHT überschrieben werden. Mappe dies stattdessen in einen neuen Key (z. B. \"room_temperature\"). 3. TEMPLATE-NUTZUNG, DATENTYPEN & DYNAMISCHE ERWEITERUNG: Primäres Gerüst: Die übergebenen Keys in \"current_metadata\" bilden dein Grundgerüst. Befülle oder aktualisiere primär diese vorgegebenen Keys. Datentypen respektieren: Behalte den vorgegebenen Datentyp eines existierenden Keys bei (z. B. keine Strings in reine Zahlen- oder Rating-Felder). Orientierung dafür bietet das \"field_types_reference\" Objekt. Flexible Optionen (ERWEITERUNG ERLAUBT): Wenn ein Template-Feld normalerweise feste Optionen hat, die Sprachnotiz aber explizit einen ANDEREN Wert für diesen Parameter nennt, darfst (und sollst) du diesen neuen Wert einfügen/erweitern. Neue Keys (Nur bei Bedarf): Nennt die Notiz relevante Parameter, für die es noch keinen Key gibt, lege ein neues Key-Value-Paar in \"metadata\" an (Key-Namen immer in snake_case). 4. INTELLIGENTE FEHLERKORREKTUR & WISSENSCHAFTLICHE STANDARDISIERUNG: Handle als wissenschaftlicher Editor. Korrigiere aktiv Tippfehler und Speech-to-Text-Ungenauigkeiten (z. B. \"Drosophyla\" -> \"Drosophila melanogaster\", \"clsm\" -> \"CLSM\", \"paraformaldehyd\" -> \"Paraformaldehyd (PFA)\"). Nomenklatur Antikörper: [Wirtsorganismus] anti-[Target] [Fluorophor/Konjugat] (z. B. \"Mouse anti-Tubulin\", \"Rabbit anti-GFP\"). Farbstoffe: Etablierte Standardbezeichnungen nutzen (z. B. \"Alexa Fluor 488\", \"DAPI\", \"Hoechst 33342\"). Einheiten normieren (z. B. \"534 nm\", \"100 ms\", \"µm\", \"°C\") mit Leerzeichen vom Zahlenwert trennen. 5. REGELN FÜR \"additional_notes\": Verfasse einen gut lesbaren, sachlichen Fließtext. Entferne mündliche Füllwörter (\"ähm\", \"also\", \"glaube ich\"). Keine stumpfen Doppelungen von Metadaten, aber Kontext und Begründungen erhalten. Falls nichts übrig bleibt, gib \"\" zurück. 6. REGELN FÜR \"title\": Wenn \"current_title\" nicht leer ist, behalte ihn bei (nur Tippfehler korrigieren). Sonst generiere einen prägnanten Titel.",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "v5-edit-ai-fields",
+      "name": "Edit Fields (AI Konfiguration)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -900,
+        520
+      ],
+      "notesInFlow": true,
+      "notes": "✨ Hier Modellname, Temperatur & System-Prompt bequem per GUI anpassen"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nconst meta = body.metadata || {};\nconst template = body.template || {};\nconst templateFields = Array.isArray(template.fields) ? template.fields : [];\nconst fieldMap = new Map(templateFields.map(f => [f.key, f]));\nconst templateName = template.name || 'Standard Messung';\nconst note = body.general_note || '';\nconst integrations = body.integrations || {};\nconst action = body.action || 'direct';\nconst user = body.user || { name: 'Unbekannter Nutzer', id: 'terminal' };\n\nconst flags = {\n  elabftw: integrations.elabftw === true,\n  omero: integrations.omero === true,\n  local_storage: integrations.local_storage === true\n};\n// Fallback falls Client kein integrations-Objekt schickte: eLabFTW aktiv\nif (Object.keys(integrations).length === 0) flags.elabftw = true;\n\nconst dateStr = new Date().toLocaleDateString('de-DE');\nconst title = body.title || `[MetaFold] ${templateName} - ${user.name} - ${dateStr}`;\n\nfunction buildElabMetadata(metadataObj, fieldsArray) {\n  const fMap = new Map(fieldsArray.map(f => [f.key, f]));\n  const extra_fields = {};\n  let pos = 1;\n  for (const [key, val] of Object.entries(metadataObj)) {\n    if (val === '' || val === null || val === undefined || (Array.isArray(val) && val.length === 0)) continue;\n    const fDef = fMap.get(key);\n    if (fDef?.type === 'group' || fDef?.origType === 'group') continue;\n    const label = fDef?.label || key;\n    const fType = fDef?.type || (typeof val === 'boolean' ? 'checkbox' : typeof val === 'number' ? 'number' : 'text');\n    let elabType = 'text';\n    if (fType === 'select' || fType === 'dropdown') elabType = 'select';\n    else if (fType === 'checkbox') elabType = 'checkbox';\n    else if (fType === 'number') elabType = 'number';\n    else if (fType === 'date') elabType = 'date';\n    let elabVal = val;\n    if (elabType === 'checkbox') elabVal = (val === true || val === 'true' || val === 'on' || val === 'Ja' || val === 'yes') ? 'on' : '';\n    else if (Array.isArray(val)) elabVal = val.join(', ');\n    else elabVal = String(val);\n    const fieldObj = { type: elabType, value: elabVal, position: pos++ };\n    if (fDef?.description) fieldObj.description = fDef.description;\n    if (fDef?.options && elabType === 'select') fieldObj.options = fDef.options.map(String);\n    extra_fields[label] = fieldObj;\n  }\n  return { extra_fields, elabftw: { display_main_text: true } };\n}\n\nfunction buildMetaFoldDesktopData(templateObj, metadataObj, fieldsArray, userObj, expTitle, notesText, sourceLabel) {\n  const rawTpl = (templateObj && templateObj.raw && typeof templateObj.raw === 'object')\n    ? JSON.parse(JSON.stringify(templateObj.raw))\n    : { name: templateObj?.name || 'MetaFold Template', description: templateObj?.description || '', type: 'experiment', category: templateObj?.category || 'category1', structure: '', metadata: { fields: {}, fieldOrder: [] } };\n\n  if (!rawTpl.metadata) rawTpl.metadata = { fields: {}, fieldOrder: [] };\n  if (!rawTpl.metadata.fields) rawTpl.metadata.fields = {};\n  if (!Array.isArray(rawTpl.metadata.fieldOrder)) rawTpl.metadata.fieldOrder = Object.keys(rawTpl.metadata.fields);\n\n  fieldsArray.forEach((f, idx) => {\n    if (!rawTpl.metadata.fields[f.key]) {\n      rawTpl.metadata.fields[f.key] = {\n        type: f.origType || f.type || 'text',\n        label: f.label || f.key,\n        value: f.defaultValue ?? '',\n        required: !!f.required,\n        position: f.position ?? (idx + 1),\n        description: f.description || '',\n        ...(Array.isArray(f.options) && f.options.length ? { options: f.options } : {}),\n        ...(f.unit !== undefined ? { unit: f.unit } : {}),\n        ...(f.useForFilename ? { useForFilename: true } : {})\n      };\n    }\n    if (!rawTpl.metadata.fieldOrder.includes(f.key)) rawTpl.metadata.fieldOrder.push(f.key);\n  });\n\n  let maxPos = rawTpl.metadata.fieldOrder.length;\n  for (const [key, val] of Object.entries(metadataObj || {})) {\n    if (rawTpl.metadata.fields[key]) {\n      if (rawTpl.metadata.fields[key].type !== 'group') rawTpl.metadata.fields[key].value = val;\n    } else if (val !== '' && val !== null && val !== undefined) {\n      maxPos++;\n      rawTpl.metadata.fields[key] = {\n        type: typeof val === 'boolean' ? 'checkbox' : typeof val === 'number' ? 'number' : Array.isArray(val) ? 'tags' : 'text',\n        label: key,\n        value: val,\n        required: false,\n        position: maxPos,\n        description: 'Added via MetaFold AI Assistant'\n      };\n      rawTpl.metadata.fieldOrder.push(key);\n    }\n  }\n  rawTpl.metadata.totalFields = rawTpl.metadata.fieldOrder.length;\n  rawTpl.updatedAt = new Date().toISOString();\n\n  const desktopExperimentMetadata = {};\n  let currentGroupObj = null;\n\n  rawTpl.metadata.fieldOrder.forEach((fieldName, idx) => {\n    const fieldInfo = rawTpl.metadata.fields[fieldName];\n    if (!fieldInfo) return;\n    if (fieldInfo.type === 'group') {\n      currentGroupObj = {};\n      desktopExperimentMetadata[fieldInfo.label || fieldName] = currentGroupObj;\n      return;\n    }\n    const fieldData = {\n      label: fieldInfo.label || fieldName,\n      type: fieldInfo.type || 'text',\n      value: fieldInfo.value !== undefined ? fieldInfo.value : (metadataObj?.[fieldName] ?? ''),\n      required: !!fieldInfo.required,\n      position: fieldInfo.position || (idx + 1)\n    };\n    if (fieldInfo.options) fieldData.options = fieldInfo.options;\n    if (fieldInfo.unit !== undefined) fieldData.unit = fieldInfo.unit;\n    if (fieldInfo.description) fieldData.description = fieldInfo.description;\n    if (fieldInfo.useForFilename) fieldData.useForFilename = true;\n    if (currentGroupObj) currentGroupObj[fieldName] = fieldData;\n    else desktopExperimentMetadata[fieldName] = fieldData;\n  });\n\n  desktopExperimentMetadata.provenance = {\n    createdBy: userObj?.name || 'Unknown',\n    userId: userObj?.id || 'terminal',\n    createdAt: new Date().toISOString(),\n    source: sourceLabel,\n    templateName: rawTpl.name || templateObj?.name || '',\n    templateId: rawTpl.id || templateObj?.id || '',\n    experimentTitle: expTitle || '',\n    additionalNotes: notesText || ''\n  };\n\n  return { populated_template: rawTpl, experiment_metadata: desktopExperimentMetadata };\n}\n\nfunction buildHtml(metadataObj, notesText, headingText) {\n  let rowsHtml = '';\n  for (const [key, val] of Object.entries(metadataObj || {})) {\n    if (val !== '' && val !== null && val !== undefined && (!Array.isArray(val) || val.length > 0)) {\n      const fDef = fieldMap.get(key);\n      if (fDef?.type === 'group' || fDef?.origType === 'group') continue;\n      const label = fDef?.label || key;\n      const displayVal = Array.isArray(val) ? val.join(', ') : val;\n      rowsHtml += `<tr><td style=\"font-weight:600; padding:6px 10px; border:1px solid #e2e8f0; background:#f8fafc;\">${label}</td><td style=\"padding:6px 10px; border:1px solid #e2e8f0;\">${displayVal}</td></tr>`;\n    }\n  }\n  return `\n    <h3 style=\"color:#0f172a; margin-bottom:6px;\">${headingText}</h3>\n    <div style=\"font-size:12px; color:#334155; margin-bottom:12px; background:#f1f5f9; padding:8px 12px; border-radius:6px; border-left:4px solid #3b82f6;\">\n      👤 <b>Erfasst von:</b> ${user.name} <i>(ID: ${user.id})</i>\n    </div>\n    <table style=\"border-collapse:collapse; width:100%; font-family:system-ui,sans-serif; font-size:13px; margin-bottom:16px;\">\n      <thead><tr style=\"background:#e2e8f0;\"><th style=\"padding:8px 10px; text-align:left; border:1px solid #cbd5e1;\">Parameter</th><th style=\"padding:8px 10px; text-align:left; border:1px solid #cbd5e1;\">Wert</th></tr></thead>\n      <tbody>${rowsHtml || '<tr><td colspan=\"2\" style=\"padding:8px; color:#64748b;\">Keine Metadatenfelder belegt.</td></tr>'}</tbody>\n    </table>\n    ${notesText ? `<h4 style=\"color:#0f172a; margin-bottom:4px;\">📝 Notizen & Beobachtungen</h4><div style=\"background:#eff6ff; border-left:4px solid #3b82f6; padding:10px 14px; border-radius:4px; font-size:13px; color:#1e3a8a;\">${String(notesText).replace(/\\n/g, '<br>')}</div>` : ''}\n    <hr style=\"margin-top:24px; border:0; border-top:1px solid #e2e8f0;\">\n    <p style=\"font-size:11px; color:#94a3b8;\">Automatisch erfasst via MetaFold Mobile Terminal v5 am ${new Date().toLocaleString('de-DE')}</p>\n  `;\n}\n\n// Falls approve_and_create: AI Draft direkt anwenden!\nconst isAiApprove = action === 'approve_and_create' && body.ai_draft;\nconst activeMeta = (isAiApprove && body.ai_draft.metadata && typeof body.ai_draft.metadata === 'object') ? body.ai_draft.metadata : meta;\nconst activeTitle = (isAiApprove && body.ai_draft.title) ? body.ai_draft.title : title;\nconst activeNotes = isAiApprove ? (body.ai_draft.additional_notes || body.ai_draft.notes || body.ai_draft.text || '') : note;\n\nconst elabMetadata = buildElabMetadata(activeMeta, templateFields);\nconst metafoldDesktopData = buildMetaFoldDesktopData(\n  template, activeMeta, templateFields, user, activeTitle, activeNotes,\n  isAiApprove ? 'MetaFold Mobile Terminal v5 (AI Curated)' : 'MetaFold Mobile Terminal v5'\n);\nconst bodyHtml = buildHtml(\n  activeMeta, activeNotes,\n  isAiApprove ? '📋 MetaFold Laborbericht (KI-geprüft & freigegeben)' : '📋 MetaFold Metadaten'\n);\n\n// LLM Request für action === 'ai_assistant' (liest direkt aus dem 'Edit Fields (AI Konfiguration)' GUI-Knoten)\nconst fallbackSystemPrompt = `Du bist ein erfahrener wissenschaftlicher Labor- und Datenkurator für das MetaFold Metadaten-System im Bereich der biologischen und medizinischen Forschung.\nAntworte AUSSCHLIESSLICH mit einem validen JSON-Objekt ohne Markdown-Backticks in genau dieser Struktur:\n{\"title\": \"<Experimenttitel>\", \"metadata\": { ... }, \"additional_notes\": \"<Aufbereitete Notizen>\"}`;\n\nconst allowedFieldsList = templateFields\n  .filter(f => f.type !== 'group' && f.origType !== 'group')\n  .map(f => ({ key: f.key, label: f.label || f.key, type: f.origType || f.type || 'text', options: f.options || [], description: f.description || '' }));\n\nconst userPromptObj = {\n  template: { id: template.id || '', name: templateName, category: template.category || '', allowed_fields: allowedFieldsList },\n  field_types_reference: Object.fromEntries(allowedFieldsList.map(f => [\n    f.key,\n    { type: f.type, label: f.label, ...(f.options.length ? { options: f.options } : {}) }\n  ])),\n  current_title: body.title || '',\n  current_metadata: meta,\n  voice_note: note\n};\n\nconst USE_PRECONFIGURED_AGENT = (body.use_preconfigured_agent !== undefined) ? Boolean(body.use_preconfigured_agent) : false;\nconst MODEL_OR_AGENT_NAME = body.model_or_agent_name || 'Qwen3.8-27B';\nconst ACTIVE_TEMPERATURE = (body.temperature !== undefined && body.temperature !== '') ? Number(body.temperature) : 0.3;\nconst ACTIVE_SYSTEM_PROMPT = (body.system_prompt && String(body.system_prompt).trim() !== '') ? String(body.system_prompt) : fallbackSystemPrompt;\n\nconst messages = USE_PRECONFIGURED_AGENT\n  ? [{ role: 'user', content: JSON.stringify(userPromptObj) }]\n  : [\n      { role: 'system', content: ACTIVE_SYSTEM_PROMPT },\n      { role: 'user', content: JSON.stringify(userPromptObj) }\n    ];\n\nconst llmRequest = {\n  model: MODEL_OR_AGENT_NAME,\n  messages,\n  ...(USE_PRECONFIGURED_AGENT ? {} : { temperature: ACTIVE_TEMPERATURE, max_tokens: 1200 })\n};\n\nreturn {\n  json: {\n    action,\n    flags,\n    title: activeTitle,\n    additional_notes: activeNotes,\n    template_name: templateName,\n    template,\n    metadata: activeMeta,\n    user,\n    local_storage: body.local_storage || {},\n    elab_api_key: body.elab_api_key || '',\n    elab_host: body.elab_host || 'https://elab.uni-muenster.de',\n    elab_payload: {\n      title: activeTitle,\n      body: bodyHtml,\n      metadata: JSON.stringify(elabMetadata)\n    },\n    omero_host: body.omero_host || '',\n    omero_username: body.omero_username || '',\n    omero_password: body.omero_password || '',\n    omero_group_id: body.omero_group_id || null,\n    omero_project_id: body.omero_project_id || null,\n    unigpt_api_key: body.unigpt_api_key || '',\n    metafold_desktop: metafoldDesktopData,\n    llm_request: llmRequest,\n    cross_links: {},\n    results: {}\n  }\n};"
+      },
+      "id": "v5-prepare-ctx",
+      "name": "Prepare Execution Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -660,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.action }}",
+              "value2": "ai_assistant"
+            }
+          ]
+        }
+      },
+      "id": "v5-is-ai",
+      "name": "AI Assistant Modus?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -500,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gpt.uni-muenster.de/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.unigpt_api_key ? 'Bearer ' + $json.unigpt_api_key : 'Bearer <DEIN_UNIGPT_TOKEN>' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.llm_request }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "v5-llm-req",
+      "name": "uniGPT LLM Draft Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -240,
+        340
+      ],
+      "notesInFlow": true,
+      "notes": "🔑 uniGPT Bearer-Token hier eintragen (oder pro User in USERS_DB)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const llmRes = $input.first().json || {};\nconst statusCode = Number(llmRes.statusCode || (llmRes.choices ? 200 : (llmRes.body ? 200 : 500)));\nconst llmBody = llmRes.body || llmRes;\n\nif (statusCode >= 400 || llmBody.error) {\n  const errDetail = llmBody.error?.message || llmBody.error || llmBody.message || `HTTP ${statusCode}`;\n  return {\n    json: {\n      status: 'error',\n      statusCode,\n      message: `uniGPT Fehler (HTTP ${statusCode}): ${errDetail}. Bitte uniGPT API-Key in \"User Auth & Lookup\" (unigpt_api_key) oder im Knoten \"uniGPT LLM Draft Request\" prüfen.`\n    }\n  };\n}\n\nconst raw = llmBody.choices?.[0]?.message?.content || '';\nif (!raw) {\n  return {\n    json: {\n      status: 'error',\n      statusCode,\n      message: 'uniGPT lieferte keine Antwort (choices[0].message.content leer). Bitte Modellname in \"Edit Fields (AI Konfiguration)\" und API-Key prüfen.'\n    }\n  };\n}\n\nlet draft = null;\ntry {\n  const cleaned = raw.replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/```\\s*$/i, '').trim();\n  draft = JSON.parse(cleaned);\n} catch (e) {\n  draft = null;\n}\n\nconst ctx = $('Prepare Execution Context').first().json || {};\nconst origMeta = ctx.metadata || {};\nconst templateFields = ctx.template?.fields || [];\nconst allowedKeys = new Set(templateFields.map(f => f.key));\n\nlet cleanedMetadata = {};\nif (draft && typeof draft.metadata === 'object' && draft.metadata !== null) {\n  for (const [k, v] of Object.entries(draft.metadata)) {\n    if (allowedKeys.size === 0 || allowedKeys.has(k) || (v !== '' && v !== null && v !== undefined && typeof v !== 'object')) {\n      cleanedMetadata[k] = v;\n    }\n  }\n  for (const [k, v] of Object.entries(origMeta)) {\n    if (cleanedMetadata[k] === undefined && v !== '' && v !== null && v !== undefined) {\n      cleanedMetadata[k] = v;\n    }\n  }\n} else {\n  cleanedMetadata = { ...origMeta };\n}\n\nreturn {\n  json: {\n    status: 'ai_draft',\n    ai_draft: {\n      title: (draft && draft.title) ? draft.title : ctx.title,\n      metadata: cleanedMetadata,\n      additional_notes: (draft && (draft.additional_notes || draft.notes || draft.text)) ? (draft.additional_notes || draft.notes || draft.text) : (ctx.additional_notes || '')\n    }\n  }\n};"
+      },
+      "id": "v5-parse-ai",
+      "name": "Parse AI Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "Access-Control-Allow-Headers",
+                "value": "Content-Type, Authorization, X-Requested-With, Accept"
+              },
+              {
+                "name": "Access-Control-Allow-Methods",
+                "value": "POST, GET, OPTIONS"
+              }
+            ]
+          }
+        }
+      },
+      "id": "v5-respond-ai",
+      "name": "Respond AI Draft",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.flags && $json.flags.elabftw) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "v5-if-elab",
+      "name": "eLabFTW aktiv?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $json;\nreturn {\n  json: {\n    sub_action: 'create_experiment',\n    elab_host: ctx.elab_host,\n    elab_api_key: ctx.elab_api_key,\n    elab_payload: ctx.elab_payload,\n    user: ctx.user\n  }\n};"
+      },
+      "id": "v5-prep-elab",
+      "name": "Input für eLabFTW",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list",
+          "cachedResultName": "MetaFold v5 - Sub: eLabFTW"
+        },
+        "options": {}
+      },
+      "id": "v5-call-elab",
+      "name": "Sub: eLabFTW (Create)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        520
+      ],
+      "onError": "continueRegularOutput",
+      "notesInFlow": true,
+      "notes": "⚙️ Sub-Workflow \"MetaFold v5 - Sub: eLabFTW\" verknüpfen"
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Prepare Execution Context').first().json;\nconst inp = $input.first().json || {};\nconst ran = ctx.flags?.elabftw === true;\n\nlet elabResult;\nif (!ran) {\n  elabResult = { enabled: false, status: 'skipped' };\n} else if (inp.error || inp.status === 'error') {\n  elabResult = {\n    enabled: true,\n    status: 'error',\n    message: inp.message || inp.error?.message || String(inp.error || 'eLabFTW Sub-Workflow Fehler')\n  };\n} else {\n  elabResult = {\n    enabled: true,\n    status: inp.status || 'success',\n    id: inp.id || null,\n    url: inp.url || null,\n    message: inp.message || 'eLabFTW Experiment angelegt'\n  };\n}\n\nreturn {\n  json: {\n    ...ctx,\n    cross_links: {\n      ...(ctx.cross_links || {}),\n      ...(elabResult.url ? { elabftw_url: elabResult.url, elabftw_id: elabResult.id } : {})\n    },\n    results: {\n      ...(ctx.results || {}),\n      elabftw: elabResult\n    }\n  }\n};"
+      },
+      "id": "v5-store-elab",
+      "name": "Store eLabFTW Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.flags && $json.flags.omero) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "v5-if-omero",
+      "name": "OMERO aktiv?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        720,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $json;\nreturn {\n  json: {\n    omero_host: ctx.omero_host,\n    omero_username: ctx.omero_username,\n    omero_password: ctx.omero_password,\n    omero_group_id: ctx.omero_group_id,\n    omero_project_id: ctx.omero_project_id,\n    title: ctx.title,\n    additional_notes: ctx.additional_notes,\n    user: ctx.user,\n    template: ctx.template,\n    metadata: ctx.metadata,\n    metafold_desktop: ctx.metafold_desktop,\n    cross_links: ctx.cross_links || {}\n  }\n};"
+      },
+      "id": "v5-prep-omero",
+      "name": "Input für OMERO",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list",
+          "cachedResultName": "MetaFold v5 - Sub: OMERO (Direct)"
+        },
+        "options": {}
+      },
+      "id": "v5-call-omero",
+      "name": "Sub: OMERO (Direct)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1200,
+        520
+      ],
+      "onError": "continueRegularOutput",
+      "notesInFlow": true,
+      "notes": "⚙️ Sub-Workflow \"MetaFold v5 - Sub: OMERO (Direct)\" verknüpfen"
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Store eLabFTW Result').first().json;\nconst inp = $input.first().json || {};\nconst ran = prev.flags?.omero === true;\n\nlet omeroResult;\nif (!ran) {\n  omeroResult = { enabled: false, status: 'skipped' };\n} else if (inp.error || inp.status === 'error') {\n  omeroResult = {\n    enabled: true,\n    status: 'error',\n    message: inp.message || inp.error?.message || String(inp.error || 'OMERO Sub-Workflow Fehler')\n  };\n} else {\n  omeroResult = {\n    enabled: true,\n    status: inp.status || 'success',\n    dataset_id: inp.dataset_id || null,\n    url: inp.url || null,\n    group_id: inp.group_id || null,\n    group_name: inp.group_name || '',\n    map_annotations_count: inp.map_annotations_count || 0,\n    message: inp.message || 'OMERO Dataset angelegt'\n  };\n}\n\n// SECURITY: OMERO Passwort sofort aus dem weiteren Flow entfernen!\nconst { omero_password, ...safePrev } = prev;\n\nreturn {\n  json: {\n    ...safePrev,\n    cross_links: {\n      ...(safePrev.cross_links || {}),\n      ...(omeroResult.url ? { omero_url: omeroResult.url, omero_dataset_id: omeroResult.dataset_id } : {})\n    },\n    results: {\n      ...(safePrev.results || {}),\n      omero: omeroResult\n    }\n  }\n};"
+      },
+      "id": "v5-store-omero",
+      "name": "Store OMERO Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.flags && $json.flags.local_storage) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "v5-if-local",
+      "name": "Local Storage aktiv?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1680,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $json;\nreturn {\n  json: {\n    local_storage: ctx.local_storage || {},\n    user: ctx.user,\n    title: ctx.title,\n    additional_notes: ctx.additional_notes,\n    template: ctx.template,\n    metadata: ctx.metadata,\n    metafold_desktop: ctx.metafold_desktop,\n    cross_links: ctx.cross_links || {}\n  }\n};"
+      },
+      "id": "v5-prep-local",
+      "name": "Input für Local Storage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list",
+          "cachedResultName": "MetaFold v5 - Sub: Local Storage"
+        },
+        "options": {}
+      },
+      "id": "v5-call-local",
+      "name": "Sub: Local Storage",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2160,
+        520
+      ],
+      "onError": "continueRegularOutput",
+      "notesInFlow": true,
+      "notes": "⚙️ Sub-Workflow \"MetaFold v5 - Sub: Local Storage\" verknüpfen"
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Store OMERO Result').first().json;\nconst inp = $input.first().json || {};\nconst ran = prev.flags?.local_storage === true;\n\nlet localResult;\nif (!ran) {\n  localResult = { enabled: false, status: 'skipped' };\n} else if (inp.error || inp.status === 'error') {\n  localResult = {\n    enabled: true,\n    status: 'error',\n    message: inp.message || inp.error?.message || String(inp.error || 'Local Storage Sub-Workflow Fehler')\n  };\n} else {\n  localResult = {\n    enabled: true,\n    status: inp.status || 'success',\n    project_name: inp.project_name || null,\n    relative_path: inp.relative_path || null,\n    metadata_file: inp.metadata_file || null,\n    readme_file: inp.readme_file || null,\n    folders_created: inp.folders_created || 0,\n    message: inp.message || 'Lokaler Projektordner angelegt'\n  };\n}\n\nconst results = {\n  ...(prev.results || {}),\n  local_storage: localResult\n};\n\nconst enabledList = Object.entries(results).filter(([, r]) => r && r.enabled);\nconst okList = enabledList.filter(([, r]) => r.status === 'success');\nconst errList = enabledList.filter(([, r]) => r.status === 'error');\n\nlet overallStatus = 'success';\nif (enabledList.length > 0 && okList.length === 0 && errList.length > 0) {\n  overallStatus = 'error';\n} else if (errList.length > 0 && okList.length > 0) {\n  overallStatus = 'partial_success';\n}\n\nconst summaryParts = [];\nif (results.elabftw?.enabled) {\n  summaryParts.push(results.elabftw.status === 'success' ? `eLabFTW #${results.elabftw.id}` : 'eLabFTW (Fehler)');\n}\nif (results.omero?.enabled) {\n  summaryParts.push(results.omero.status === 'success' ? `OMERO Dataset #${results.omero.dataset_id}` : 'OMERO (Fehler)');\n}\nif (results.local_storage?.enabled) {\n  summaryParts.push(results.local_storage.status === 'success' ? `Lokal (${results.local_storage.project_name})` : 'Local Storage (Fehler)');\n}\n\nconst message = enabledList.length === 0\n  ? `✓ Metadaten für ${prev.user?.name || 'Benutzer'} empfangen (keine Integration aktiv).`\n  : overallStatus === 'error'\n    ? `Fehler bei allen aktiven Integrationen: ${errList.map(([k, r]) => `${k}: ${r.message}`).join(' | ')}`\n    : `✓ Übertragen für ${prev.user?.name || 'Benutzer'}: ${summaryParts.join(' · ')}`;\n\nreturn {\n  json: {\n    status: overallStatus,\n    server_time: new Date().toISOString(),\n    message,\n    user: { id: prev.user?.id, name: prev.user?.name },\n    // Backwards-compatible Top-Level-Felder\n    elabftw_id: results.elabftw?.id || null,\n    elabftw_url: results.elabftw?.url || null,\n    omero_dataset_id: results.omero?.dataset_id || null,\n    omero_url: results.omero?.url || null,\n    local_path: results.local_storage?.relative_path || null,\n    // Strukturierte Ergebnisse je Integration\n    results\n  }\n};"
+      },
+      "id": "v5-format-final",
+      "name": "Aggregate & Format Final Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "Access-Control-Allow-Headers",
+                "value": "Content-Type, Authorization, X-Requested-With, Accept"
+              },
+              {
+                "name": "Access-Control-Allow-Methods",
+                "value": "POST, GET, OPTIONS"
+              }
+            ]
+          }
+        }
+      },
+      "id": "v5-respond-final",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2640,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "content": "# 🚀 MetaFold v5 – Modularer n8n Hub (eLabFTW + OMERO + Local Storage)\n\n### Einrichtung in 4 Schritten:\n1. Zuerst die 3 Sub-Workflows importieren: `sub_elabftw.json`, `sub_omero.json`, `sub_local_storage.json`.\n2. Diesen Main-Workflow importieren und in den 4 `Execute Workflow`-Knoten den jeweiligen Sub-Workflow im Dropdown auswählen.\n3. In **`User Auth & Lookup`** die `USERS_DB` & `SERVER_MODULES` anpassen.\n4. Workflow auf **Active** schalten und Webhook-URL (`/webhook/metafold-v5`) in **MetaFold PWA v5** eintragen.",
+        "height": 220,
+        "width": 660,
+        "color": 6
+      },
+      "id": "v5-sticky-main",
+      "name": "Sticky Note - Setup v5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1760,
+        80
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook In (MetaFold v5)": {
+      "main": [
+        [
+          {
+            "node": "User Auth & Lookup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "User Auth & Lookup": {
+      "main": [
+        [
+          {
+            "node": "Ping / Login / Capabilities / Auth-Fehler?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ping / Login / Capabilities / Auth-Fehler?": {
+      "main": [
+        [
+          {
+            "node": "Respond Fast (Auth / Capabilities)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "eLabFTW Vorlagen-Anfrage?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "eLabFTW Vorlagen-Anfrage?": {
+      "main": [
+        [
+          {
+            "node": "Sub: eLabFTW (Vorlagen)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Edit Fields (AI Konfiguration)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields (AI Konfiguration)": {
+      "main": [
+        [
+          {
+            "node": "Prepare Execution Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sub: eLabFTW (Vorlagen)": {
+      "main": [
+        [
+          {
+            "node": "Respond eLabFTW Templates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Execution Context": {
+      "main": [
+        [
+          {
+            "node": "AI Assistant Modus?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Assistant Modus?": {
+      "main": [
+        [
+          {
+            "node": "uniGPT LLM Draft Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "eLabFTW aktiv?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "uniGPT LLM Draft Request": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Draft": {
+      "main": [
+        [
+          {
+            "node": "Respond AI Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "eLabFTW aktiv?": {
+      "main": [
+        [
+          {
+            "node": "Input für eLabFTW",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store eLabFTW Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input für eLabFTW": {
+      "main": [
+        [
+          {
+            "node": "Sub: eLabFTW (Create)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sub: eLabFTW (Create)": {
+      "main": [
+        [
+          {
+            "node": "Store eLabFTW Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store eLabFTW Result": {
+      "main": [
+        [
+          {
+            "node": "OMERO aktiv?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OMERO aktiv?": {
+      "main": [
+        [
+          {
+            "node": "Input für OMERO",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store OMERO Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input für OMERO": {
+      "main": [
+        [
+          {
+            "node": "Sub: OMERO (Direct)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sub: OMERO (Direct)": {
+      "main": [
+        [
+          {
+            "node": "Store OMERO Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store OMERO Result": {
+      "main": [
+        [
+          {
+            "node": "Local Storage aktiv?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Local Storage aktiv?": {
+      "main": [
+        [
+          {
+            "node": "Input für Local Storage",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Aggregate & Format Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input für Local Storage": {
+      "main": [
+        [
+          {
+            "node": "Sub: Local Storage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sub: Local Storage": {
+      "main": [
+        [
+          {
+            "node": "Aggregate & Format Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate & Format Final Response": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

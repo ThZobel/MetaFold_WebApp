@@ -1,0 +1,244 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.action }}",
+        "rules": {
+          "rules": [
+            {
+              "value2": "get_elabftw_templates",
+              "outputKey": "templates"
+            },
+            {
+              "value2": "get_elabftw_template_details",
+              "outputKey": "details"
+            }
+          ]
+        },
+        "fallbackOutput": 2
+      },
+      "id": "elab-switch-action",
+      "name": "Aktion eLabFTW Vorlagen?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 2,
+      "position": [
+        -480,
+        1600
+      ],
+      "notesInFlow": true,
+      "notes": "Verzweigt nach get_elabftw_templates oder get_elabftw_template_details"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($json.elab_host || 'https://elab.uni-muenster.de').replace(/\\/+$/, '') }}/api/v2/experiments_templates",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.elab_api_key }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "elab-get-templates-http",
+      "name": "HTTP Request - Get eLabFTW Templates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -200,
+        1500
+      ],
+      "notesInFlow": true,
+      "notes": "Ruft /api/v2/experiments_templates mit dem User-API-Key ab"
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json;\nconst statusCode = res.statusCode || (res.body ? 200 : 500);\n\n// 1. Fehlerüberprüfung: Hat eLabFTW einen Fehlercode zurückgegeben?\nif (statusCode >= 400 || (res.body && res.body.error) || (res.body && res.body.message && !Array.isArray(res.body))) {\n  const errMsg = res.body?.message || res.body?.error || `HTTP Status ${statusCode}`;\n  return {\n    json: {\n      status: 'error',\n      statusCode: statusCode,\n      message: `eLabFTW Serverfehler (${statusCode}): ${errMsg}. Bitte eLabFTW API-Key & Host prüfen!`\n    }\n  };\n}\n\n// 2. Antwortliste extrahieren\nlet rawList = [];\nif (res.body && Array.isArray(res.body)) {\n  rawList = res.body;\n} else if (Array.isArray(res)) {\n  rawList = res;\n} else if (res.body && typeof res.body === 'object' && Array.isArray(res.body.templates)) {\n  rawList = res.body.templates;\n}\n\n// 3. Vorlagen sauber formatieren\nconst formattedList = rawList.map(t => {\n  let meta = t.metadata;\n  if (typeof meta === 'string') {\n    try { meta = JSON.parse(meta); } catch (e) { meta = {}; }\n  }\n  return {\n    id: t.id,\n    title: t.title || t.name || `Vorlage #${t.id}`,\n    category: t.category || 'eLabFTW',\n    description: t.description || '',\n    metadata: meta || {}\n  };\n});\n\n// KEIN Demodaten-Fallback mehr: Klare, ehrliche Rückmeldung!\nreturn {\n  json: {\n    status: 'success',\n    statusCode: statusCode,\n    count: formattedList.length,\n    templates: formattedList,\n    message: formattedList.length === 0\n      ? '0 Vorlagen in eLabFTW gefunden. Bitte prüfe, ob dein Account bzw. Team unter „Experimente > Vorlagen“ Vorlagen besitzt.'\n      : `Erfolgreich ${formattedList.length} Vorlagen aus eLabFTW geladen.`\n  }\n};"
+      },
+      "id": "elab-format-templates-code",
+      "name": "Format eLabFTW Templates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        40,
+        1500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.elab_host || 'https://elab.uni-muenster.de' }}/api/v2/experiments_templates/{{ $json.templateId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.elab_api_key }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "elab-get-details-http",
+      "name": "HTTP Request - Get eLabFTW Template Details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -200,
+        1740
+      ],
+      "notesInFlow": true,
+      "notes": "Ruft /api/v2/experiments_templates/{templateId} ab"
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json;\nlet tpl = res.body || res;\n\nif (tpl && typeof tpl.metadata === 'string') {\n  try {\n    tpl.metadata = JSON.parse(tpl.metadata);\n  } catch (e) {\n    tpl.metadata = {};\n  }\n}\n\nreturn {\n  json: {\n    status: 'success',\n    server_time: new Date().toISOString(),\n    template: tpl\n  }\n};"
+      },
+      "id": "elab-format-details-code",
+      "name": "Format Template Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        40,
+        1740
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "Access-Control-Allow-Headers",
+                "value": "Content-Type, Authorization, X-Requested-With, Accept"
+              },
+              {
+                "name": "Access-Control-Allow-Methods",
+                "value": "POST, GET, OPTIONS"
+              }
+            ]
+          }
+        }
+      },
+      "id": "elab-respond-combined",
+      "name": "Respond eLabFTW Templates",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        300,
+        1600
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 🧪 Komplettes Modul: eLabFTW Vorlagen-Hub\n\n**Integration in bestehenden Flow:**\n1. In `User Auth & Lookup` den Block für `get_elabftw_templates` / `get_elabftw_template_details` einfügen (siehe Anleitung).\n2. Vom Ausgang `Auth-Antwort? (Login / Fehler)` (Ausgang 1 / FALSE) verbindest du diesen Knoten **`Aktion eLabFTW Vorlagen?`**.\n3. Ausgang 0 ruft die Liste aller Vorlagen ab (`get_elabftw_templates`).\n4. Ausgang 1 ruft Einzelheiten einer Vorlage ab (`get_elabftw_template_details`).\n5. Beide antworten mit HTTP 200 und CORS an die MetaFold WebApp.",
+        "height": 260,
+        "width": 520,
+        "color": 6
+      },
+      "id": "sticky-elab-combined",
+      "name": "Sticky Note - eLabFTW Vorlagen Modul",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -480,
+        1280
+      ]
+    }
+  ],
+  "connections": {
+    "Aktion eLabFTW Vorlagen?": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Get eLabFTW Templates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP Request - Get eLabFTW Template Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Get eLabFTW Templates": {
+      "main": [
+        [
+          {
+            "node": "Format eLabFTW Templates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format eLabFTW Templates": {
+      "main": [
+        [
+          {
+            "node": "Respond eLabFTW Templates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Get eLabFTW Template Details": {
+      "main": [
+        [
+          {
+            "node": "Format Template Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Template Details": {
+      "main": [
+        [
+          {
+            "node": "Respond eLabFTW Templates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
