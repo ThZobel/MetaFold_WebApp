@@ -51,10 +51,11 @@ Importiere in n8n (**Workflows → Import from File...**) zuerst die Sub-Workflo
 
 ### Schritt 2: Haupt-Workflow importieren & verknüpfen
 1. Importiere `main_metafold_v5.json`.
-2. Öffne die **4 `Execute Workflow`-Knoten** im Haupt-Workflow und wähle im Dropdown **Workflow** jeweils den importierten Sub-Workflow aus:
+2. Öffne die **5 `Execute Workflow`-Knoten** im Haupt-Workflow und wähle im Dropdown **Workflow** jeweils den importierten Sub-Workflow aus:
    - `Sub: eLabFTW (Vorlagen)` → **MetaFold v5 - Sub: eLabFTW**
    - `Sub: eLabFTW (Create)` → **MetaFold v5 - Sub: eLabFTW**
    - `Sub: OMERO (Direct)` → **MetaFold v5 - Sub: OMERO (Direct)**
+   - `Sub: eLabFTW (OMERO Link)` → **MetaFold v5 - Sub: eLabFTW** *(schreibt den OMERO-Dataset-Link bidirektional ins eLabFTW-Experiment zurück)*
    - `Sub: Local Storage` → **MetaFold v5 - Sub: Local Storage**
 3. Öffne **`User Auth & Lookup`**:
    - Passe `SERVER_MODULES` an (z. B. `['elabftw', 'omero', 'local_storage', 'llm']` – entferne Module, die deine Uni nicht nutzt; die PWA v5 erkennt dies automatisch über *„Server abfragen“*).

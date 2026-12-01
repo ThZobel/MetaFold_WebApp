@@ -476,6 +476,74 @@
         "conditions": {
           "boolean": [
             {
+              "value1": "={{ Boolean($json.cross_links && $json.cross_links.elabftw_id && $json.cross_links.omero_url) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "v5-if-xlink",
+      "name": "eLabFTW + OMERO Cross-Link?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1680,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $json;\nreturn {\n  json: {\n    sub_action: 'add_omero_link',\n    elab_host: ctx.elab_host,\n    elab_api_key: ctx.elab_api_key,\n    expId: ctx.cross_links?.elabftw_id || '',\n    existing_body: ctx.elab_payload?.body || '',\n    existing_metadata_str: ctx.elab_payload?.metadata || '{}',\n    omero_url: ctx.cross_links?.omero_url || '',\n    omero_dataset_id: ctx.cross_links?.omero_dataset_id || '',\n    omero_group_name: ctx.results?.omero?.group_name || ''\n  }\n};"
+      },
+      "id": "v5-prep-xlink",
+      "name": "Input für eLabFTW Cross-Link",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list",
+          "cachedResultName": "MetaFold v5 - Sub: eLabFTW"
+        },
+        "options": {}
+      },
+      "id": "v5-call-xlink",
+      "name": "Sub: eLabFTW (OMERO Link)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2160,
+        520
+      ],
+      "onError": "continueRegularOutput",
+      "notesInFlow": true,
+      "notes": "⚙️ Sub-Workflow \"MetaFold v5 - Sub: eLabFTW\" verknüpfen (schreibt OMERO-Link zurück ins Experiment)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Store OMERO Result').first().json;\nconst inp = $input.first().json || {};\nconst shouldLink = Boolean(prev.cross_links?.elabftw_id && prev.cross_links?.omero_url);\n\nconst updatedElab = prev.results?.elabftw\n  ? {\n      ...prev.results.elabftw,\n      omero_linked: shouldLink ? Boolean(inp.omero_linked || inp.status === 'success') : false\n    }\n  : prev.results?.elabftw;\n\nreturn {\n  json: {\n    ...prev,\n    results: {\n      ...(prev.results || {}),\n      ...(updatedElab ? { elabftw: updatedElab } : {})\n    }\n  }\n};"
+      },
+      "id": "v5-store-xlink",
+      "name": "Store Cross-Link Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
               "value1": "={{ Boolean($json.flags && $json.flags.local_storage) }}",
               "value2": true
             }
@@ -487,7 +555,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 1,
       "position": [
-        1680,
+        2640,
         620
       ]
     },
@@ -500,7 +568,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1920,
+        2880,
         520
       ]
     },
@@ -519,7 +587,7 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.2,
       "position": [
-        2160,
+        3120,
         520
       ],
       "onError": "continueRegularOutput",
@@ -528,14 +596,14 @@
     },
     {
       "parameters": {
-        "jsCode": "const prev = $('Store OMERO Result').first().json;\nconst inp = $input.first().json || {};\nconst ran = prev.flags?.local_storage === true;\n\nlet localResult;\nif (!ran) {\n  localResult = { enabled: false, status: 'skipped' };\n} else if (inp.error || inp.status === 'error') {\n  localResult = {\n    enabled: true,\n    status: 'error',\n    message: inp.message || inp.error?.message || String(inp.error || 'Local Storage Sub-Workflow Fehler')\n  };\n} else {\n  localResult = {\n    enabled: true,\n    status: inp.status || 'success',\n    project_name: inp.project_name || null,\n    relative_path: inp.relative_path || null,\n    metadata_file: inp.metadata_file || null,\n    readme_file: inp.readme_file || null,\n    folders_created: inp.folders_created || 0,\n    message: inp.message || 'Lokaler Projektordner angelegt'\n  };\n}\n\nconst results = {\n  ...(prev.results || {}),\n  local_storage: localResult\n};\n\nconst enabledList = Object.entries(results).filter(([, r]) => r && r.enabled);\nconst okList = enabledList.filter(([, r]) => r.status === 'success');\nconst errList = enabledList.filter(([, r]) => r.status === 'error');\n\nlet overallStatus = 'success';\nif (enabledList.length > 0 && okList.length === 0 && errList.length > 0) {\n  overallStatus = 'error';\n} else if (errList.length > 0 && okList.length > 0) {\n  overallStatus = 'partial_success';\n}\n\nconst summaryParts = [];\nif (results.elabftw?.enabled) {\n  summaryParts.push(results.elabftw.status === 'success' ? `eLabFTW #${results.elabftw.id}` : 'eLabFTW (Fehler)');\n}\nif (results.omero?.enabled) {\n  summaryParts.push(results.omero.status === 'success' ? `OMERO Dataset #${results.omero.dataset_id}` : 'OMERO (Fehler)');\n}\nif (results.local_storage?.enabled) {\n  summaryParts.push(results.local_storage.status === 'success' ? `Lokal (${results.local_storage.project_name})` : 'Local Storage (Fehler)');\n}\n\nconst message = enabledList.length === 0\n  ? `✓ Metadaten für ${prev.user?.name || 'Benutzer'} empfangen (keine Integration aktiv).`\n  : overallStatus === 'error'\n    ? `Fehler bei allen aktiven Integrationen: ${errList.map(([k, r]) => `${k}: ${r.message}`).join(' | ')}`\n    : `✓ Übertragen für ${prev.user?.name || 'Benutzer'}: ${summaryParts.join(' · ')}`;\n\nreturn {\n  json: {\n    status: overallStatus,\n    server_time: new Date().toISOString(),\n    message,\n    user: { id: prev.user?.id, name: prev.user?.name },\n    // Backwards-compatible Top-Level-Felder\n    elabftw_id: results.elabftw?.id || null,\n    elabftw_url: results.elabftw?.url || null,\n    omero_dataset_id: results.omero?.dataset_id || null,\n    omero_url: results.omero?.url || null,\n    local_path: results.local_storage?.relative_path || null,\n    // Strukturierte Ergebnisse je Integration\n    results\n  }\n};"
+        "jsCode": "const prev = $('Store Cross-Link Result').first().json;\nconst inp = $input.first().json || {};\nconst ran = prev.flags?.local_storage === true;\n\nlet localResult;\nif (!ran) {\n  localResult = { enabled: false, status: 'skipped' };\n} else if (inp.error || inp.status === 'error') {\n  localResult = {\n    enabled: true,\n    status: 'error',\n    message: inp.message || inp.error?.message || String(inp.error || 'Local Storage Sub-Workflow Fehler')\n  };\n} else {\n  localResult = {\n    enabled: true,\n    status: inp.status || 'success',\n    project_name: inp.project_name || null,\n    relative_path: inp.relative_path || null,\n    metadata_file: inp.metadata_file || null,\n    readme_file: inp.readme_file || null,\n    folders_created: inp.folders_created || 0,\n    message: inp.message || 'Lokaler Projektordner angelegt'\n  };\n}\n\nconst results = {\n  ...(prev.results || {}),\n  local_storage: localResult\n};\n\nconst enabledList = Object.entries(results).filter(([, r]) => r && r.enabled);\nconst okList = enabledList.filter(([, r]) => r.status === 'success');\nconst errList = enabledList.filter(([, r]) => r.status === 'error');\n\nlet overallStatus = 'success';\nif (enabledList.length > 0 && okList.length === 0 && errList.length > 0) {\n  overallStatus = 'error';\n} else if (errList.length > 0 && okList.length > 0) {\n  overallStatus = 'partial_success';\n}\n\nconst summaryParts = [];\nif (results.elabftw?.enabled) {\n  summaryParts.push(results.elabftw.status === 'success' ? `eLabFTW #${results.elabftw.id}` : 'eLabFTW (Fehler)');\n}\nif (results.omero?.enabled) {\n  summaryParts.push(results.omero.status === 'success' ? `OMERO Dataset #${results.omero.dataset_id}` : 'OMERO (Fehler)');\n}\nif (results.local_storage?.enabled) {\n  summaryParts.push(results.local_storage.status === 'success' ? `Lokal (${results.local_storage.project_name})` : 'Local Storage (Fehler)');\n}\n\nconst message = enabledList.length === 0\n  ? `✓ Metadaten für ${prev.user?.name || 'Benutzer'} empfangen (keine Integration aktiv).`\n  : overallStatus === 'error'\n    ? `Fehler bei allen aktiven Integrationen: ${errList.map(([k, r]) => `${k}: ${r.message}`).join(' | ')}`\n    : `✓ Übertragen für ${prev.user?.name || 'Benutzer'}: ${summaryParts.join(' · ')}`;\n\nreturn {\n  json: {\n    status: overallStatus,\n    server_time: new Date().toISOString(),\n    message,\n    user: { id: prev.user?.id, name: prev.user?.name },\n    // Backwards-compatible Top-Level-Felder\n    elabftw_id: results.elabftw?.id || null,\n    elabftw_url: results.elabftw?.url || null,\n    omero_dataset_id: results.omero?.dataset_id || null,\n    omero_url: results.omero?.url || null,\n    local_path: results.local_storage?.relative_path || null,\n    // Strukturierte Ergebnisse je Integration\n    results\n  }\n};"
       },
       "id": "v5-format-final",
       "name": "Aggregate & Format Final Response",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2400,
+        3360,
         620
       ]
     },
@@ -566,13 +634,13 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        2640,
+        3600,
         620
       ]
     },
     {
       "parameters": {
-        "content": "# 🚀 MetaFold v5 – Modularer n8n Hub (eLabFTW + OMERO + Local Storage)\n\n### Einrichtung in 4 Schritten:\n1. Zuerst die 3 Sub-Workflows importieren: `sub_elabftw.json`, `sub_omero.json`, `sub_local_storage.json`.\n2. Diesen Main-Workflow importieren und in den 4 `Execute Workflow`-Knoten den jeweiligen Sub-Workflow im Dropdown auswählen.\n3. In **`User Auth & Lookup`** die `USERS_DB` & `SERVER_MODULES` anpassen.\n4. Workflow auf **Active** schalten und Webhook-URL (`/webhook/metafold-v5`) in **MetaFold PWA v5** eintragen.",
+        "content": "# 🚀 MetaFold v5 – Modularer n8n Hub (eLabFTW ↔ OMERO + Local Storage)\n\n### Einrichtung in 4 Schritten:\n1. Zuerst die 3 Sub-Workflows importieren: `sub_elabftw.json`, `sub_omero.json`, `sub_local_storage.json`.\n2. Diesen Main-Workflow importieren und in den 5 `Execute Workflow`-Knoten den jeweiligen Sub-Workflow im Dropdown auswählen (`Sub: eLabFTW (OMERO Link)` ebenfalls auf `MetaFold v5 - Sub: eLabFTW`).\n3. In **`User Auth & Lookup`** die `USERS_DB` & `SERVER_MODULES` anpassen.\n4. Workflow auf **Active** schalten und Webhook-URL (`/webhook/metafold-v5`) in **MetaFold PWA v5** eintragen.",
         "height": 220,
         "width": 660,
         "color": 6
@@ -811,6 +879,57 @@
       ]
     },
     "Store OMERO Result": {
+      "main": [
+        [
+          {
+            "node": "eLabFTW + OMERO Cross-Link?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "eLabFTW + OMERO Cross-Link?": {
+      "main": [
+        [
+          {
+            "node": "Input für eLabFTW Cross-Link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Cross-Link Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input für eLabFTW Cross-Link": {
+      "main": [
+        [
+          {
+            "node": "Sub: eLabFTW (OMERO Link)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sub: eLabFTW (OMERO Link)": {
+      "main": [
+        [
+          {
+            "node": "Store Cross-Link Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Cross-Link Result": {
       "main": [
         [
           {

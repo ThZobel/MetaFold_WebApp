@@ -64,6 +64,10 @@
             {
               "value2": "get_template_details",
               "outputKey": "details"
+            },
+            {
+              "value2": "add_omero_link",
+              "outputKey": "crosslink"
             }
           ]
         },
@@ -306,6 +310,74 @@
     },
     {
       "parameters": {
+        "jsCode": "const ctx = $input.first().json || {};\nconst expId = String(ctx.expId || '').trim();\nconst omeroUrl = String(ctx.omero_url || '').trim();\nconst omeroId = String(ctx.omero_dataset_id || '').trim();\nconst groupInfo = ctx.omero_group_name ? ` (Gruppe: ${ctx.omero_group_name})` : '';\n\nif (!expId || !omeroUrl) {\n  return {\n    json: {\n      patch_ready: false,\n      integration: 'elabftw_crosslink',\n      status: 'error',\n      message: 'expId oder omero_url fehlt für Cross-Link.'\n    }\n  };\n}\n\nconst omeroBanner = `\n  <div style=\"margin:12px 0; padding:10px 14px; background:#eef2ff; border-left:4px solid #4f46e5; border-radius:6px; font-family:system-ui,sans-serif; font-size:13px; color:#1e1b4b;\">\n    🔬 <b>OMERO Dataset:</b> <a href=\"${omeroUrl}\" target=\"_blank\" rel=\"noopener\" style=\"color:#4338ca; font-weight:600; text-decoration:underline;\">Dataset #${omeroId || 'Link'} in OMERO öffnen ↗</a>${groupInfo}\n  </div>`;\n\nlet updatedBody = String(ctx.existing_body || '');\nif (updatedBody.includes('<hr')) {\n  updatedBody = updatedBody.replace('<hr', omeroBanner + '\\n  <hr');\n} else {\n  updatedBody = updatedBody + omeroBanner;\n}\n\nlet metaObj = { extra_fields: {}, elabftw: { display_main_text: true } };\ntry {\n  if (typeof ctx.existing_metadata_str === 'string' && ctx.existing_metadata_str.trim()) {\n    metaObj = JSON.parse(ctx.existing_metadata_str);\n  } else if (ctx.existing_metadata_str && typeof ctx.existing_metadata_str === 'object') {\n    metaObj = ctx.existing_metadata_str;\n  }\n} catch (_) {}\nif (!metaObj.extra_fields || typeof metaObj.extra_fields !== 'object') {\n  metaObj.extra_fields = {};\n}\nconst nextPos = Object.keys(metaObj.extra_fields).length + 1;\nmetaObj.extra_fields['OMERO Link'] = {\n  type: 'url',\n  value: omeroUrl,\n  position: nextPos,\n  description: `Automatisch verknüpftes OMERO Dataset${omeroId ? ' #' + omeroId : ''}`\n};\nif (omeroId) {\n  metaObj.extra_fields['OMERO Dataset ID'] = {\n    type: 'text',\n    value: omeroId,\n    position: nextPos + 1\n  };\n}\n\nreturn {\n  json: {\n    patch_ready: true,\n    expId,\n    elab_host: ctx.elab_host,\n    elab_api_key: ctx.elab_api_key,\n    patch_body: {\n      body: updatedBody,\n      metadata: JSON.stringify(metaObj)\n    }\n  }\n};"
+      },
+      "id": "elab-sub-build-xlink",
+      "name": "Build OMERO Cross-Link PATCH",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        20,
+        660
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $json.elab_host }}/api/v2/experiments/{{ $json.expId }}?api_key={{ $json.elab_api_key }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.elab_api_key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.patch_body }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "elab-sub-patch-xlink",
+      "name": "PATCH eLabFTW Add OMERO Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        280,
+        660
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json || {};\nconst statusCode = Number(res.statusCode || 200);\nreturn {\n  json: {\n    integration: 'elabftw_crosslink',\n    status: statusCode < 400 ? 'success' : 'error',\n    omero_linked: statusCode < 400,\n    statusCode\n  }\n};"
+      },
+      "id": "elab-sub-format-xlink",
+      "name": "Format Cross-Link Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        540,
+        660
+      ]
+    },
+    {
+      "parameters": {
         "jsCode": "const j = $input.first().json || {};\nreturn { json: { integration: 'elabftw', status: 'error', message: j.message || 'Unbekannter eLabFTW-Fehler' } };"
       },
       "id": "elab-sub-return-err",
@@ -397,6 +469,13 @@
             "type": "main",
             "index": 0
           }
+        ],
+        [
+          {
+            "node": "Build OMERO Cross-Link PATCH",
+            "type": "main",
+            "index": 0
+          }
         ]
       ]
     },
@@ -467,6 +546,28 @@
         [
           {
             "node": "Format Template Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build OMERO Cross-Link PATCH": {
+      "main": [
+        [
+          {
+            "node": "PATCH eLabFTW Add OMERO Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PATCH eLabFTW Add OMERO Link": {
+      "main": [
+        [
+          {
+            "node": "Format Cross-Link Result",
             "type": "main",
             "index": 0
           }
