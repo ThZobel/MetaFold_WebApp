@@ -1,0 +1,29 @@
+{
+	"folders": [
+		{
+			"name": "MetaFold",
+			"path": "../../../MetaFold"
+		},
+		{
+			"name": "MetaFold_WebApp",
+			"path": "../.."
+		},
+		{
+			"name": "MetaFold-Templates",
+			"path": "../../../MetaFold-Templates"
+		},
+		{
+			"name": "MetaFold",
+			"path": "G:/Meine Ablage/Obsidian Vault Android/MetaFold"
+		},
+		{
+			"name": "MetaFold PWA",
+			"path": "G:/Meine Ablage/Obsidian Vault Android/MetaFold PWA"
+		},
+		{
+			"name": "LIS Antrag",
+			"path": "G:/Meine Ablage/Obsidian Vault Android/LIS Antrag"
+		}
+	],
+	"settings": {}
+}
